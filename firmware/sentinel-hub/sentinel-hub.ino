@@ -667,25 +667,35 @@ static void drawHeader(const char *title) {
 }
 
 // ---------- main page and always-on display content, drawable in parts ----------
-enum { M_HEAD = 1, M_LABELS = 2, M_T = 4, M_H = 8 };
+enum { M_HEAD = 1, M_LABELS = 2, M_T = 4, M_H = 8, M_CLOCK = 16 };
 
+// Main page: clock in the middle, temperature bottom-left, humidity bottom-right.
 static void mainContent(uint8_t parts) {
   char s[16];
   if (parts & M_HEAD) drawHeader("Smart Sentinel");
-  oled.setFont(u8g2_font_logisoso20_tf);
-  if (parts & M_T) {
-    if (isnan(temperature)) strcpy(s, "--.-"); else snprintf(s, sizeof(s), "%.1f", temperature);
-    oled.drawStr(0, 40, s);
+  if (parts & M_CLOCK) {
+    time_t t = time(nullptr);
+    if (t > 1700000000) { struct tm tm; localtime_r(&t, &tm); snprintf(s, sizeof(s), "%02d:%02d", tm.tm_hour, tm.tm_min); }
+    else strcpy(s, "--:--");
+    oled.setFont(u8g2_font_logisoso22_tn);
+    oled.drawStr((128 - oled.getStrWidth(s)) / 2, 40, s);
   }
-  if (parts & M_H) {
-    if (isnan(humidity)) strcpy(s, "--"); else snprintf(s, sizeof(s), "%.0f", humidity);
-    oled.drawStr(0, 64, s);
-  }
+  oled.setFont(u8g2_font_6x12_tf);
+  int pctW = oled.getStrWidth("%"), degW = oled.getUTF8Width("\xC2\xB0""C");
+  oled.setFont(u8g2_font_logisoso16_tf);
+  int tW = 0;
+  if (isnan(temperature)) strcpy(s, "--.-"); else snprintf(s, sizeof(s), "%.1f", temperature);
+  tW = oled.getStrWidth(s);
+  if (parts & M_T) oled.drawStr(0, 63, s);
+  if (isnan(humidity)) strcpy(s, "--"); else snprintf(s, sizeof(s), "%.0f", humidity);
+  int hW = oled.getStrWidth(s);
+  if (parts & M_H) oled.drawStr(127 - pctW - 1 - hW, 63, s);
   if (parts & M_LABELS) {
     oled.setFont(u8g2_font_6x12_tf);
-    oled.drawUTF8(70, 26, "\xC2\xB0""C");
-    oled.drawStr(70, 50, "% RH");
+    oled.drawUTF8(tW + 2, 55, "\xC2\xB0""C");
+    oled.drawStr(127 - pctW, 55, "%");
   }
+  (void)degW;
 }
 
 enum { P_TIME = 1, P_LINES = 2, P_TH = 4, P_T_NUM = 8, P_H_NUM = 16 };
@@ -754,7 +764,7 @@ static void drawAod() {
 }
 
 // ---------- main page <-> always-on display morph ----------
-// The temperature and humidity numbers shrink and glide into their places on the AOD while the
+// The clock, temperature and humidity shrink and glide into their places on the AOD while the
 // header and labels dissolve (ordered dither, the panel is 1-bit), the AOD's other items dissolve in
 // and the contrast falls to the AOD level. Waking plays it backwards. Easing: Material 3 "standard"
 // cubic-bezier(0.2, 0, 0, 1): quick start, long gentle settle. The I2C bus runs at 800 kHz meanwhile for ~50 frames a second.
@@ -762,9 +772,10 @@ static const uint16_t MORPH_MS = 650;
 static uint32_t morphStart = 0;
 static float morphT = 0;     // 0 = main page, 1 = AOD
 static uint8_t layOut[1024], layAod[1024], layTH[1024];
-static Sprite sprT, sprH;
+static Sprite sprT, sprH, sprC;
 static Box dstT, dstH;
-static bool hasDstT, hasDstH;
+static bool hasDstT, hasDstH, hasDstC;
+static Box dstC;
 static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
 static float easeStandard(float x) {
@@ -811,8 +822,10 @@ static bool captureBox(Box &bx) {
 static void morphPrepare() {
   uint8_t *b = oled.getBufferPtr();
   oled.clearBuffer(); mainContent(M_HEAD | M_LABELS); memcpy(layOut, b, 1024);
-  oled.clearBuffer(); aodContent(P_TIME | P_LINES); memcpy(layAod, b, 1024);
-  oled.clearBuffer(); aodContent(P_TH); memcpy(layTH, b, 1024);
+  oled.clearBuffer(); aodContent(P_LINES); memcpy(layAod, b, 1024);
+  oled.clearBuffer(); aodContent(P_TH | P_TIME); memcpy(layTH, b, 1024);
+  oled.clearBuffer(); mainContent(M_CLOCK); captureSprite(sprC);
+  oled.clearBuffer(); aodContent(P_TIME); hasDstC = captureBox(dstC);
   oled.clearBuffer(); mainContent(M_T); captureSprite(sprT);
   oled.clearBuffer(); mainContent(M_H); captureSprite(sprH);
   oled.clearBuffer(); aodContent(P_T_NUM); hasDstT = captureBox(dstT);
@@ -861,10 +874,10 @@ static void morphFrame(float t) {
   blendLayer(out, layAod, ramp(t, 0.35f, 0.85f));
   float thIn = ramp(t, 0.82f, 1);
   blendLayer(out, layTH, thIn);
-  for (int k = 0; k < 2; k++) {
-    const Sprite &sp = k ? sprH : sprT;
-    bool has = k ? hasDstH : hasDstT;
-    Box dst = k ? dstH : dstT;
+  for (int k = 0; k < 3; k++) {
+    const Sprite &sp = k == 2 ? sprC : k ? sprH : sprT;
+    bool has = k == 2 ? hasDstC : k ? hasDstH : hasDstT;
+    Box dst = k == 2 ? dstC : k ? dstH : dstT;
     if (!has) dst = {sp.x + sp.w * 0.35f, sp.y + sp.h * 0.35f, sp.w * 0.3f, sp.h * 0.3f};  // not on the AOD: shrink away
     drawSprite(out, sp, lerpBox(sp, dst, t), has ? 1 - thIn : 1 - ramp(t, 0.3f, 0.9f));
   }
@@ -972,7 +985,7 @@ static void drawOled() {
     char s[40];
     switch (page) {
       case 0:
-        mainContent(M_HEAD | M_LABELS | M_T | M_H);
+        mainContent(M_HEAD | M_LABELS | M_T | M_H | M_CLOCK);
         break;
       case 1: {
         drawHeader("Devices");
