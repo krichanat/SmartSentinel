@@ -1,0 +1,325 @@
+package com.smartsentinel.data
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import com.smartsentinel.ghome.DemoHomeBridge
+import com.smartsentinel.ghome.GoogleHomeBridge
+import com.smartsentinel.ghome.UnavailableHomeBridge
+import com.smartsentinel.notify.AlertNotifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.sin
+
+/**
+ * Single source of truth for the hub: finds a route to it, polls its state every 2 s while anyone is
+ * watching (the app on screen, or the background monitor), turns new hub events into notifications,
+ * and forwards Google Home states to the hub's OLED.
+ *
+ * Route order: home network address (saved or found by mDNS) → the hub's own Wi-Fi (192.168.4.1,
+ * works with the router down) → the remote address (VPN) when away from home.
+ */
+class HubRepository(
+    private val store: SettingsStore,
+    private val discovery: HubDiscovery,
+    private val notifier: AlertNotifier,
+    private val scope: CoroutineScope,
+) {
+    val settings: StateFlow<Settings> = store.settings.stateIn(scope, SharingStarted.Eagerly, Settings())
+
+    private val _link = MutableStateFlow<Link>(Link.Connecting)
+    val link: StateFlow<Link> = _link.asStateFlow()
+
+    private val _state = MutableStateFlow<HubState?>(null)
+    val state: StateFlow<HubState?> = _state.asStateFlow()
+
+    private val _events = MutableStateFlow<List<HubEvent>>(emptyList())
+    val events: StateFlow<List<HubEvent>> = _events.asStateFlow()
+
+    private val _discovered = MutableStateFlow<Set<String>>(emptySet())
+    val discovered: StateFlow<Set<String>> = _discovered.asStateFlow()
+
+    private val realHome: GoogleHomeBridge = UnavailableHomeBridge()
+    private val demoHome = DemoHomeBridge()
+    val home: StateFlow<GoogleHomeBridge> = settings.map { if (it.demo) demoHome else realHome }
+        .stateIn(scope, SharingStarted.Eagerly, realHome)
+
+    private val watchers = MutableStateFlow(0)
+    private val foregroundWatchers = MutableStateFlow(0)
+    private var base: String? = null
+    private var route: Route? = null
+    private var routeFor: Settings? = null
+    private var lastEventId = -1L
+    private var lastPushed: Pair<List<HomeDevice>, Long>? = null
+
+    init {
+        scope.launch {
+            watchers.map { it > 0 }.collectLatest { active ->
+                if (active) coroutineScope {
+                    launch { discovery.hosts().catch { }.collect { _discovered.value = it } }
+                    pollLoop()
+                }
+            }
+        }
+    }
+
+    /** Start watching; [foreground] polls faster. Pair every call with [release]. */
+    fun acquire(foreground: Boolean) {
+        watchers.update { it + 1 }
+        if (foreground) foregroundWatchers.update { it + 1 }
+    }
+
+    fun release(foreground: Boolean) {
+        watchers.update { (it - 1).coerceAtLeast(0) }
+        if (foreground) foregroundWatchers.update { (it - 1).coerceAtLeast(0) }
+    }
+
+    private fun api(s: Settings = settings.value) = SentinelApi(base ?: "", s.token, s.tlsPin)
+
+    private suspend fun pollLoop() {
+        var failures = 0
+        while (true) {
+            val s = settings.value
+            when {
+                s.demo -> { demoTick(); delay(2000); continue }
+                !s.paired -> { _link.value = Link.NotPaired; _state.value = null; delay(1000); continue }
+            }
+            if (base == null || routeFor?.let { it.homeHost != s.homeHost || it.remoteHost != s.remoteHost || it.token != s.token } == true) {
+                if (_link.value !is Link.Online) _link.value = Link.Connecting
+                findRoute(s)
+                routeFor = s
+            }
+            val b = base
+            if (b == null) {
+                _link.value = Link.Offline(null)
+                delay(3000)
+                continue
+            }
+            try {
+                val st = api(s).state()
+                _state.value = st
+                _link.value = Link.Online(route ?: Route.HOME_NETWORK, b)
+                failures = 0
+                syncEvents(st, s)
+                pushHome()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                if (e.code == 401) _link.value = Link.Unauthorized
+                delay(3000)
+            } catch (e: Exception) {
+                base = null
+                if (++failures >= 2) _link.value = Link.Offline(e.message)
+            }
+            delay(if (foregroundWatchers.value > 0) 2000 else 5000)
+        }
+    }
+
+    private fun url(host: String) = if (host.startsWith("http")) host.trimEnd('/') else "http://${host.trimEnd('/')}"
+
+    /** The remote address goes through the router's port forward to the hub's HTTPS port. */
+    private fun remoteUrl(host: String) = if (host.startsWith("http")) host.trimEnd('/') else "https://${host.trimEnd('/')}"
+
+    private suspend fun findRoute(s: Settings) {
+        val candidates = buildList {
+            if (s.homeHost.isNotBlank()) add(s.homeHost to Route.HOME_NETWORK)
+            _discovered.value.forEach { add(it to Route.HOME_NETWORK) }
+            add(HUB_WIFI_HOST to Route.HUB_WIFI)
+            if (s.remoteHost.isNotBlank()) add(s.remoteHost to Route.REMOTE)
+        }.distinctBy { it.first }
+        for ((host, r) in candidates) {
+            val u = if (r == Route.REMOTE) remoteUrl(host) else url(host)
+            val info = runCatching { SentinelApi(u, null, s.tlsPin).info(if (r == Route.REMOTE) 5000 else 1500) }.getOrNull() ?: continue
+            if (s.hubMac.isNotEmpty() && !info.mac.equals(s.hubMac, ignoreCase = true)) continue  // a different hub
+            base = u
+            route = r
+            // The router may hand the hub a new IP; remember the one mDNS found.
+            if (r == Route.HOME_NETWORK && host != s.homeHost) store.setHomeHost(host)
+            return
+        }
+        base = null
+        route = null
+    }
+
+    private suspend fun syncEvents(st: HubState, s: Settings) {
+        if (st.lastEvent < lastEventId) lastEventId = 0  // hub restarted: ids start again from 1
+        if (st.lastEvent == lastEventId) return
+        val first = lastEventId < 0
+        val since = if (first) 0 else lastEventId
+        val now = System.currentTimeMillis()
+        val fresh = api(s).events(since).events.map { HubEvent(it.id, it.type, it.active, it.value, it.time?.times(1000) ?: (now - it.ago * 1000)) }
+        lastEventId = st.lastEvent
+        _events.update { (fresh.reversed() + it).distinctBy { e -> e.atMillis to e.id }.take(100) }
+        if (!first && s.alerts) fresh.filter { it.active && it.type in ALERT_TYPES }.forEach { notifier.notify(it) }
+    }
+
+    private suspend fun pushHome() {
+        val devices = home.value.devices.value
+        val last = lastPushed
+        val now = System.currentTimeMillis()
+        if (devices.isEmpty() && last == null) return
+        if (last != null && last.first == devices && now - last.second < 60_000) return
+        runCatching { api().pushGoogleHome(devices) }.onSuccess { lastPushed = devices to now }
+    }
+
+    // ---------- actions (return null on success, or an error message) ----------
+
+    private suspend fun act(block: suspend (SentinelApi) -> HubState?): String? {
+        if (base == null) return "offline"
+        return try {
+            block(api())?.let { _state.value = it }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            Regex("\"error\":\"([a-z_]+)\"").find(e.message ?: "")?.groupValues?.get(1) ?: "http_${e.code}"
+        } catch (e: Exception) {
+            e.message ?: "error"
+        }
+    }
+
+    suspend fun setOutput(id: String, on: Boolean? = null, color: String? = null): String? {
+        if (settings.value.demo) {
+            _state.update { st -> st?.copy(outputs = st.outputs.map { if (it.id == id) it.copy(on = on ?: it.on, color = color ?: it.color) else it }, camera = if (id == "cam_light") st.camera.copy(light = on) else st.camera) }
+            return null
+        }
+        return act { it.setOutput(id, on, color) }
+    }
+
+    suspend fun setThresholds(t: Thresholds): String? {
+        if (settings.value.demo) { _state.update { it?.copy(thresholds = t) }; return null }
+        return act { it.setThresholds(t) }
+    }
+
+    suspend fun cameraControl(query: String): String? {
+        if (settings.value.demo) {
+            Regex("res=([a-z]+)").find(query)?.let { m -> _state.update { it?.copy(camera = it.camera.copy(res = m.groupValues[1])) } }
+            return null
+        }
+        return act { it.cameraControl(query); null }
+    }
+
+    suspend fun snapshot(): Bitmap? = if (settings.value.demo) demoFrame(0) else runCatching { api().snapshot() }.getOrNull()
+
+    suspend fun setHomeDevice(id: String, on: Boolean) = home.value.setOn(id, on)
+
+    /** Live camera frames while the hub is reachable; restarts when the route changes. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cameraFrames(): Flow<Bitmap> = link.map { l -> l }.flatMapLatest { l ->
+        when (l) {
+            is Link.Demo -> flow { var i = 0; while (true) { emit(demoFrame(i++)); delay(100) } }
+            is Link.Online -> SentinelApi(l.base, settings.value.token, settings.value.tlsPin).stream()
+            else -> emptyFlow()
+        }
+    }
+
+    /** Pair with the code shown on the OLED. Returns null on success, or an error key. */
+    suspend fun pair(host: String, code: String): String? {
+        val b = url(host)
+        return try {
+            val info = SentinelApi(b, null).info(3000)
+            val r = SentinelApi(b, null).pair(code)
+            store.savePairing(host, r.token, info.mac.ifEmpty { r.mac }, r.tls.ifEmpty { info.tls })
+            base = b
+            route = if (host == HUB_WIFI_HOST) Route.HUB_WIFI else Route.HOME_NETWORK
+            routeFor = null
+            lastEventId = -1
+            null
+        } catch (e: HttpException) {
+            Regex("\"error\":\"([a-z_]+)\"").find(e.message ?: "")?.groupValues?.get(1) ?: "http_${e.code}"
+        } catch (e: Exception) {
+            "unreachable"
+        }
+    }
+
+    suspend fun forget() {
+        store.forgetHub()
+        base = null
+        _state.value = null
+        _events.value = emptyList()
+        lastEventId = -1
+    }
+
+    suspend fun setDemo(on: Boolean) {
+        store.setDemo(on)
+        _state.value = null
+        _events.value = emptyList()
+        lastEventId = -1
+        base = null
+        demoT = 0
+        _link.value = Link.Connecting
+    }
+
+    // ---------- demo mode ----------
+
+    private var demoT = 0
+
+    private fun demoTick() {
+        _link.value = Link.Demo
+        val t = demoT++
+        val temp = 30.0 + 1.5 * sin(t / 15.0)
+        val hum = 62.0 + 6 * sin(t / 25.0)
+        val prev = _state.value
+        _state.value = HubState(
+            fw = "1.0.0", uptime = 3600L + t * 2,
+            sensor = Sensor(Math.round(temp * 10) / 10.0, Math.round(hum).toDouble(), 1, true),
+            outputs = prev?.outputs?.takeIf { it.isNotEmpty() } ?: listOf(
+                HubOutput("led", "RGB LED", true, "#FFB347"),
+                HubOutput("out1", "Output 1 (GPIO 5)", false, gpio = 5),
+                HubOutput("out2", "Output 2 (GPIO 6)", true, gpio = 6),
+            ),
+            camera = prev?.camera ?: Camera(true, "vga", "OV3660", false, 1, 0, 12),
+            alerts = if (temp > 31.2) listOf("temp_high") else emptyList(),
+            thresholds = prev?.thresholds ?: Thresholds(tempHigh = 31.0),
+            wifi = Wifi("MyHomeWiFi", true, -48, "192.168.1.20", "SmartSentinel-A1B2"),
+            lastEvent = 3,
+        )
+        if (_events.value.isEmpty()) {
+            val now = System.currentTimeMillis()
+            _events.value = listOf(
+                HubEvent(3, "temp_high", true, 31.4, now - 4 * 60_000),
+                HubEvent(2, "hum_high", false, 78.0, now - 52 * 60_000),
+                HubEvent(1, "paired", true, 0.0, now - 3 * 3600_000),
+            )
+        }
+    }
+
+    private val demoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun demoFrame(i: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val shift = (i % 200) * 3f
+        demoPaint.shader = LinearGradient(shift, 0f, 640f + shift, 480f, 0xFF2D4A6B.toInt(), 0xFF9CB8D9.toInt(), Shader.TileMode.MIRROR)
+        c.drawRect(0f, 0f, 640f, 480f, demoPaint)
+        demoPaint.shader = null
+        demoPaint.color = 0xFFFFFFFF.toInt()
+        demoPaint.textSize = 28f
+        c.drawText("DEMO  OV3660  640x480", 24f, 452f, demoPaint)
+        return bmp
+    }
+
+    companion object {
+        const val HUB_WIFI_HOST = "192.168.4.1"
+        val ALERT_TYPES = setOf("temp_high", "temp_low", "hum_high", "hum_low", "sensor_fault", "camera_offline", "auth_lock")
+    }
+}

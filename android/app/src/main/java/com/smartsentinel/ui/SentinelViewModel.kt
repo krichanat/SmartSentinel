@@ -1,0 +1,55 @@
+package com.smartsentinel.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.smartsentinel.SentinelApp
+import com.smartsentinel.data.Thresholds
+import com.smartsentinel.service.MonitorService
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+
+/**
+ * One view model for the whole app: the screens all show the same hub, so they share its state.
+ * Actions run in viewModelScope; failures are sent to [messages] as error keys for a snackbar.
+ */
+class SentinelViewModel(app: Application) : AndroidViewModel(app) {
+    private val sentinel = app as SentinelApp
+    val repo = sentinel.repository
+    private val store = sentinel.settings
+
+    val settings = repo.settings
+    val link = repo.link
+    val state = repo.state
+    val events = repo.events
+    val discovered = repo.discovered
+    val home = repo.home
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    private fun launchAct(block: suspend () -> String?) = viewModelScope.launch { block()?.let { _messages.send(it) } }
+
+    fun setOutput(id: String, on: Boolean? = null, color: String? = null) = launchAct { repo.setOutput(id, on, color) }
+    fun setThresholds(t: Thresholds) = launchAct { repo.setThresholds(t) }
+    fun cameraControl(query: String) = launchAct { repo.cameraControl(query) }
+    fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
+    suspend fun snapshot(): Bitmap? = repo.snapshot()
+    fun cameraFrames() = repo.cameraFrames()
+
+    /** Calls [done] with null on success or an error key. */
+    fun pair(host: String, code: String, done: (String?) -> Unit) = viewModelScope.launch { done(repo.pair(host, code)) }
+
+    fun forget() = viewModelScope.launch { repo.forget() }
+    fun setDemo(on: Boolean) = viewModelScope.launch { repo.setDemo(on) }
+    fun setHomeHost(v: String) = viewModelScope.launch { store.setHomeHost(v) }
+    fun setRemoteHost(v: String) = viewModelScope.launch { store.setRemoteHost(v) }
+    fun setAlerts(v: Boolean) = viewModelScope.launch { store.setAlerts(v) }
+
+    fun setMonitor(v: Boolean) = viewModelScope.launch {
+        store.setMonitor(v)
+        if (v) MonitorService.start(getApplication()) else MonitorService.stop(getApplication())
+    }
+}

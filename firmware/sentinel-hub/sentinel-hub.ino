@@ -1,0 +1,1052 @@
+// Smart Sentinel — main controller (ESP32-S3 DevKit)
+//
+// Wiring (see README):  OLED 1.3" SH1106 I2C: SDA GPIO8, SCL GPIO9, VCC 3V3
+//                       DHT11 module: DATA GPIO4, VCC 3V3
+//                       Outputs: on-board RGB LED, GPIO5, GPIO6 (relay or MOSFET inputs)
+//
+// Networking
+//  * Always runs its own WPA2 access point "SmartSentinel-XXXX" (192.168.4.1).
+//    The camera joins it; a phone can join it too when the home router is down.
+//  * Joins the home Wi-Fi as a station once it has been given credentials (setup page or serial).
+//  * mDNS: sentinel.local, service _sentinel._tcp
+//
+// Security: every /api call except /api/info and /api/pair needs "Authorization: Bearer <token>".
+// A phone gets a token by sending the 6-digit pairing code shown on the OLED (hold BOOT to show it).
+// Pairing only works from the local network. Two servers run all the time:
+//   port 80  HTTP  - home network and the hub's own Wi-Fi (fast, used for video at home)
+//   port 443 HTTPS - the port to forward on the router; self-signed certificate pinned by the app
+// Repeated bad tokens lock the API for a minute (slows down guessing from the internet).
+//
+// Board: ESP32S3 Dev Module, USB CDC on boot enabled.
+
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <Wire.h>
+#include <U8g2lib.h>
+#include <DHT.h>
+#include <ArduinoJson.h>
+#include <esp_http_server.h>
+#include <esp_https_server.h>
+#include <esp_random.h>
+#include <time.h>
+#include "secrets.h"
+
+static const char *FW_VERSION = "1.0.0";
+
+// ---------- pins ----------
+#define PIN_SDA 8
+#define PIN_SCL 9
+#define PIN_DHT 4
+#define PIN_BOOT 0  // BOOT button, read after start-up only
+#ifndef PIN_RGB_LED
+#define PIN_RGB_LED 48
+#endif
+
+static const IPAddress AP_IP(192, 168, 4, 1), AP_MASK(255, 255, 255, 0);
+static const char *CAM_HOST = "192.168.4.2";
+
+// ---------- shared state (guarded by `lock`) ----------
+static SemaphoreHandle_t lock;
+struct Guard {
+  Guard() { xSemaphoreTakeRecursive(lock, portMAX_DELAY); }
+  ~Guard() { xSemaphoreGiveRecursive(lock); }
+};
+
+struct Output {
+  const char *id;
+  const char *name;
+  int pin;      // -1 = RGB LED
+  bool on;
+  uint8_t r, g, b;  // RGB LED only
+};
+static Output outputs[] = {
+  {"led", "RGB LED", -1, false, 255, 255, 255},
+  {"out1", "Output 1 (GPIO 5)", 5, false, 0, 0, 0},
+  {"out2", "Output 2 (GPIO 6)", 6, false, 0, 0, 0},
+};
+static const int OUTPUT_COUNT = sizeof(outputs) / sizeof(outputs[0]);
+
+struct Thresholds {
+  float tempHigh = 35, tempLow = 15, humHigh = 80, humLow = 25;
+  bool enabled = true;
+} thr;
+
+static float temperature = NAN, humidity = NAN;
+static uint32_t sensorReadAt = 0;
+static int sensorFails = 0;
+
+enum AlertBits : uint8_t { A_TEMP_HIGH = 1, A_TEMP_LOW = 2, A_HUM_HIGH = 4, A_HUM_LOW = 8, A_SENSOR = 16, A_CAMERA = 32 };
+static uint8_t activeAlerts = 0;
+
+struct Event {
+  uint32_t id;
+  uint32_t uptime;  // seconds since boot
+  time_t epoch;     // 0 if the clock was never set
+  char type[16];
+  bool active;      // raised (true) or cleared (false)
+  float value;
+};
+static Event events[32];
+static uint32_t nextEventId = 1;
+
+struct GHomeDevice {
+  char name[24];
+  char kind[12];
+  bool on;
+  bool online;
+};
+static GHomeDevice ghome[8];
+static int ghomeCount = 0;
+static uint32_t ghomeAt = 0;
+
+static bool camOnline = false;
+static char camInfo[200] = "{}";
+
+static char staSsid[33], staPass[65];
+static bool staConfigured = false;
+static char apSsid[24];
+static String tokens[4];
+static char pairCode[7] = "";
+static uint32_t pairUntil = 0;
+static uint8_t pairFails = 0;
+
+static Preferences prefs;
+static U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+static bool oledOk = false;
+static DHT dht(PIN_DHT, DHT11);
+static httpd_handle_t http = nullptr, https = nullptr;
+
+// ---------- helpers ----------
+
+static void addEvent(const char *type, bool active, float value) {
+  Guard g;
+  Event &e = events[(nextEventId - 1) % 32];
+  e.id = nextEventId++;
+  e.uptime = millis() / 1000;
+  time_t now = time(nullptr);
+  e.epoch = now > 1700000000 ? now : 0;
+  strlcpy(e.type, type, sizeof(e.type));
+  e.active = active;
+  e.value = value;
+  Serial.printf("[event] %s %s %.1f\n", type, active ? "raised" : "cleared", value);
+}
+
+static void applyOutput(Output &o) {
+  if (o.pin < 0) {
+    if (o.on) rgbLedWrite(PIN_RGB_LED, o.r / 4, o.g / 4, o.b / 4);  // full brightness is blinding
+    else rgbLedWrite(PIN_RGB_LED, 0, 0, 0);
+  } else {
+    digitalWrite(o.pin, o.on ? HIGH : LOW);
+  }
+}
+
+static Output *findOutput(const char *id) {
+  for (auto &o : outputs) if (!strcmp(o.id, id)) return &o;
+  return nullptr;
+}
+
+static void saveOutputs() {
+  for (auto &o : outputs) prefs.putBool((String("o_") + o.id).c_str(), o.on);
+  prefs.putUInt("led_rgb", (outputs[0].r << 16) | (outputs[0].g << 8) | outputs[0].b);
+}
+
+static void saveThresholds() {
+  prefs.putFloat("t_hi", thr.tempHigh);
+  prefs.putFloat("t_lo", thr.tempLow);
+  prefs.putFloat("h_hi", thr.humHigh);
+  prefs.putFloat("h_lo", thr.humLow);
+  prefs.putBool("t_en", thr.enabled);
+}
+
+static void saveTokens() {
+  for (int i = 0; i < 4; i++) prefs.putString((String("tok") + i).c_str(), tokens[i]);
+}
+
+static String newToken() {
+  char buf[49];
+  static const char *abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (int i = 0; i < 48; i++) buf[i] = abc[esp_random() % 62];
+  buf[48] = 0;
+  return String(buf);
+}
+
+static void startPairing() {
+  Guard g;
+  snprintf(pairCode, sizeof(pairCode), "%06lu", (unsigned long)(esp_random() % 1000000));
+  pairUntil = millis() + 120000;
+  pairFails = 0;
+  Serial.printf("[pair] code %s (valid 2 min)\n", pairCode);
+}
+
+static bool pairingActive() { return pairCode[0] && (int32_t)(pairUntil - millis()) > 0; }
+
+// ---------- sensor + alerts ----------
+
+static void updateAlert(uint8_t bit, bool cond, const char *type, float value) {
+  bool was = activeAlerts & bit;
+  if (cond == was) return;
+  if (cond) activeAlerts |= bit; else activeAlerts &= ~bit;
+  addEvent(type, cond, value);
+}
+
+static void readSensor() {
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+  Guard g;
+  if (isnan(h) || isnan(t)) {
+    if (++sensorFails == 5) updateAlert(A_SENSOR, true, "sensor_fault", 0);
+    return;
+  }
+  sensorFails = 0;
+  updateAlert(A_SENSOR, false, "sensor_fault", 0);
+  temperature = t;
+  humidity = h;
+  sensorReadAt = millis();
+  // 1 °C / 2 % hysteresis so a value sitting on the limit does not flood the event log.
+  bool en = thr.enabled;
+  updateAlert(A_TEMP_HIGH, en && (activeAlerts & A_TEMP_HIGH ? t > thr.tempHigh - 1 : t > thr.tempHigh), "temp_high", t);
+  updateAlert(A_TEMP_LOW, en && (activeAlerts & A_TEMP_LOW ? t < thr.tempLow + 1 : t < thr.tempLow), "temp_low", t);
+  updateAlert(A_HUM_HIGH, en && (activeAlerts & A_HUM_HIGH ? h > thr.humHigh - 2 : h > thr.humHigh), "hum_high", h);
+  updateAlert(A_HUM_LOW, en && (activeAlerts & A_HUM_LOW ? h < thr.humLow + 2 : h < thr.humLow), "hum_low", h);
+}
+
+// ---------- camera link ----------
+// The hub keeps at most one upstream MJPEG connection to the camera and fans frames out
+// to up to three phone clients. Two frame buffers: the reader side never blocks the camera.
+
+static const size_t FRAME_MAX = 120 * 1024;
+struct FrameBuf {
+  uint8_t *data = nullptr;
+  size_t len = 0;
+  int readers = 0;
+};
+static FrameBuf frames[2];
+static int published = -1;     // index of the newest complete frame
+static uint32_t frameSeq = 0;  // increments with every published frame
+static int subscribers = 0;
+static TaskHandle_t upstreamTask = nullptr;
+
+static bool camRequest(WiFiClient &c, const char *path) {
+  if (!c.connect(CAM_HOST, 80, 1500)) return false;
+  c.printf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Sentinel-Key: %s\r\nConnection: close\r\n\r\n", path, CAM_HOST, SENTINEL_CAM_KEY);
+  // status line + headers
+  String status = c.readStringUntil('\n');
+  if (!status.startsWith("HTTP/1.1 200")) return false;
+  while (c.connected()) {
+    String l = c.readStringUntil('\n');
+    if (l == "\r" || l.length() == 0) break;
+  }
+  return true;
+}
+
+static String camGet(const char *path) {
+  WiFiClient c;
+  c.setTimeout(2000);  // milliseconds
+  if (!camRequest(c, path)) return String();
+  String body = c.readString();
+  // esp_http_server answers small bodies with chunked encoding: strip "<hex>\r\n ... \r\n0\r\n\r\n".
+  int s = body.indexOf('{'), e = body.lastIndexOf('}');
+  return (s >= 0 && e > s) ? body.substring(s, e + 1) : String();
+}
+
+static void upstreamLoop(void *) {
+  WiFiClient c;
+  c.setTimeout(3000);  // milliseconds
+  while (true) {
+    { Guard g; if (subscribers == 0) break; }
+    if (!c.connected() && !camRequest(c, "/stream")) {
+      c.stop();
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    // part: "--sentinelframe\r\nContent-Type: image/jpeg\r\nContent-Length: N\r\n\r\n<N bytes>"
+    size_t len = 0;
+    while (c.connected()) {
+      String l = c.readStringUntil('\n');
+      if (l.startsWith("Content-Length:")) len = l.substring(15).toInt();
+      else if (l == "\r" && len) break;
+      if (!l.length() && !c.connected()) break;
+    }
+    if (!len || len > FRAME_MAX) { c.stop(); continue; }
+    int slot;
+    { Guard g; slot = (published == 0) ? 1 : 0; if (frames[slot].readers) slot = -1; }
+    if (slot < 0) {  // both buffers busy: read and drop this frame
+      uint8_t tmp[512];
+      size_t left = len;
+      while (left && c.connected()) { int n = c.read(tmp, min(left, sizeof(tmp))); if (n > 0) left -= n; else vTaskDelay(1); }
+      continue;
+    }
+    size_t got = 0;
+    uint32_t start = millis();
+    while (got < len && c.connected() && millis() - start < 3000) {
+      int n = c.read(frames[slot].data + got, len - got);
+      if (n > 0) got += n; else vTaskDelay(1);
+    }
+    if (got != len) { c.stop(); continue; }
+    Guard g;
+    frames[slot].len = len;
+    published = slot;
+    frameSeq++;
+  }
+  c.stop();
+  Guard g;
+  upstreamTask = nullptr;
+  vTaskDelete(nullptr);
+}
+
+// ---------- OLED ----------
+
+static int page = 0;
+static uint32_t pageAt = 0;
+
+static void drawHeader(const char *title) {
+  oled.setFont(u8g2_font_6x12_tr);
+  oled.drawStr(0, 10, title);
+  // status icons on the right: W = home Wi-Fi, C = camera, ! = alert
+  char s[8];
+  snprintf(s, sizeof(s), "%c%c%c", WiFi.status() == WL_CONNECTED ? 'W' : '-', camOnline ? 'C' : '-', activeAlerts ? '!' : ' ');
+  oled.drawStr(128 - oled.getStrWidth(s), 10, s);
+  oled.drawHLine(0, 13, 128);
+}
+
+static void drawOled() {
+  if (!oledOk) return;
+  Guard g;
+  oled.clearBuffer();
+  if (pairingActive()) {
+    drawHeader("Pair phone");
+    oled.setFont(u8g2_font_logisoso22_tn);
+    oled.drawStr(10, 46, pairCode);
+    oled.setFont(u8g2_font_5x8_tr);
+    char s[32];
+    snprintf(s, sizeof(s), "Enter in app  %lus", (unsigned long)((pairUntil - millis()) / 1000));
+    oled.drawStr(0, 62, s);
+  } else if (!staConfigured) {
+    drawHeader("Setup");
+    oled.setFont(u8g2_font_5x8_tr);
+    oled.drawStr(0, 24, "Join Wi-Fi:");
+    oled.drawStr(0, 34, apSsid);
+    oled.drawStr(0, 44, "Password:");
+    oled.drawStr(0, 54, SENTINEL_AP_PASS);
+    oled.drawStr(0, 64, "Open http://192.168.4.1");
+  } else if (activeAlerts && (millis() / 1000) % 2) {
+    drawHeader("ALERT");
+    oled.setFont(u8g2_font_7x13B_tr);
+    int y = 28;
+    if (activeAlerts & A_TEMP_HIGH) { oled.drawStr(0, y, "Temperature high"); y += 13; }
+    if (activeAlerts & A_TEMP_LOW) { oled.drawStr(0, y, "Temperature low"); y += 13; }
+    if (activeAlerts & A_HUM_HIGH) { oled.drawStr(0, y, "Humidity high"); y += 13; }
+    if (activeAlerts & A_HUM_LOW) { oled.drawStr(0, y, "Humidity low"); y += 13; }
+    if (activeAlerts & A_SENSOR) { oled.drawStr(0, y, "Sensor fault"); y += 13; }
+    if ((activeAlerts & A_CAMERA) && y < 64) oled.drawStr(0, y, "Camera offline");
+  } else {
+    if (millis() - pageAt > 4000) {
+      pageAt = millis();
+      page = (page + 1) % (ghomeCount ? 4 : 3);
+    }
+    char s[40];
+    switch (page) {
+      case 0: {
+        drawHeader("Smart Sentinel");
+        oled.setFont(u8g2_font_logisoso20_tf);
+        if (isnan(temperature)) strcpy(s, "--.-"); else snprintf(s, sizeof(s), "%.1f", temperature);
+        oled.drawStr(0, 40, s);
+        oled.setFont(u8g2_font_6x12_tf);
+        oled.drawUTF8(70, 26, "\xC2\xB0""C");
+        oled.setFont(u8g2_font_logisoso20_tf);
+        if (isnan(humidity)) strcpy(s, "--"); else snprintf(s, sizeof(s), "%.0f", humidity);
+        oled.drawStr(0, 64, s);
+        oled.setFont(u8g2_font_6x12_tf);
+        oled.drawStr(70, 50, "% RH");
+        break;
+      }
+      case 1: {
+        drawHeader("Devices");
+        oled.setFont(u8g2_font_6x12_tr);
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+          snprintf(s, sizeof(s), "%-15.15s %s", outputs[i].name, outputs[i].on ? "ON" : "off");
+          oled.drawStr(0, 26 + i * 12, s);
+        }
+        snprintf(s, sizeof(s), "Camera          %s", camOnline ? "ON" : "off");
+        oled.drawStr(0, 26 + OUTPUT_COUNT * 12, s);
+        break;
+      }
+      case 2: {
+        drawHeader("Network");
+        oled.setFont(u8g2_font_5x8_tr);
+        if (WiFi.status() == WL_CONNECTED) {
+          snprintf(s, sizeof(s), "%.20s %ddBm", staSsid, WiFi.RSSI());
+          oled.drawStr(0, 24, s);
+          oled.drawStr(0, 34, WiFi.localIP().toString().c_str());
+          oled.drawStr(0, 44, "sentinel.local");
+        } else {
+          snprintf(s, sizeof(s), "Connecting %.16s", staSsid);
+          oled.drawStr(0, 24, s);
+        }
+        oled.drawStr(0, 54, apSsid);
+        oled.drawStr(0, 64, "Hold BOOT: pair phone");
+        break;
+      }
+      default: {
+        drawHeader("Google Home");
+        oled.setFont(u8g2_font_6x12_tf);
+        for (int i = 0; i < ghomeCount && i < 4; i++) {
+          snprintf(s, sizeof(s), "%-15.15s %s", ghome[i].name, !ghome[i].online ? "--" : ghome[i].on ? "ON" : "off");
+          oled.drawUTF8(0, 26 + i * 12, s);
+        }
+      }
+    }
+  }
+  oled.sendBuffer();
+}
+
+// ---------- HTTP API ----------
+
+static uint32_t badAuthWindow = 0, lockedUntil = 0;
+static int badAuthCount = 0;
+
+static bool authorized(httpd_req_t *req) {
+  char h[80];
+  {
+    Guard g;
+    if ((int32_t)(lockedUntil - millis()) > 0) {
+      httpd_resp_set_status(req, "429 Too Many Requests");
+      httpd_resp_set_type(req, "application/json");
+      httpd_resp_sendstr(req, "{\"error\":\"locked\"}");
+      return false;
+    }
+  }
+  if (httpd_req_get_hdr_value_str(req, "Authorization", h, sizeof(h)) == ESP_OK && !strncmp(h, "Bearer ", 7)) {
+    Guard g;
+    for (auto &t : tokens) if (t.length() && t == (h + 7)) return true;
+  }
+  {
+    // More than 20 bad tokens in a minute: refuse everything for 60 s.
+    Guard g;
+    if (millis() - badAuthWindow > 60000) { badAuthWindow = millis(); badAuthCount = 0; }
+    if (++badAuthCount > 20) { lockedUntil = millis() + 60000; badAuthCount = 0; addEvent("auth_lock", true, 20); }
+  }
+  httpd_resp_set_status(req, "401 Unauthorized");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_sendstr(req, "{\"error\":\"unauthorized\"}");
+  return false;
+}
+
+// True for clients on the hub's own access point (a phone joined to SmartSentinel-XXXX).
+static bool fromAp(httpd_req_t *req) {
+  int fd = httpd_req_to_sockfd(req);
+  struct sockaddr_in6 addr;
+  socklen_t len = sizeof(addr);
+  if (getpeername(fd, (struct sockaddr *)&addr, &len) != 0) return false;
+  uint32_t ip = addr.sin6_family == AF_INET6 ? addr.sin6_addr.un.u32_addr[3] : ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
+  return (ip & 0x00FFFFFF) == (uint32_t(AP_IP) & 0x00FFFFFF);
+}
+
+static uint32_t peerIp(httpd_req_t *req) {
+  int fd = httpd_req_to_sockfd(req);
+  struct sockaddr_in6 addr;
+  socklen_t len = sizeof(addr);
+  if (getpeername(fd, (struct sockaddr *)&addr, &len) != 0) return 0;
+  return addr.sin6_family == AF_INET6 ? addr.sin6_addr.un.u32_addr[3] : ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
+}
+
+// RFC 1918 addresses only: a request forwarded from the internet keeps its public source address.
+static bool fromLan(httpd_req_t *req) {
+  uint32_t ip = peerIp(req);  // network byte order: first octet in the low byte
+  uint8_t a = ip & 0xFF, b = (ip >> 8) & 0xFF;
+  return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+}
+
+static esp_err_t sendJson(httpd_req_t *req, JsonDocument &doc, const char *status = "200 OK") {
+  String out;
+  serializeJson(doc, out);
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, out.c_str(), out.length());
+}
+
+static esp_err_t sendError(httpd_req_t *req, const char *status, const char *msg) {
+  JsonDocument d;
+  d["error"] = msg;
+  return sendJson(req, d, status);
+}
+
+static bool readBody(httpd_req_t *req, JsonDocument &doc) {
+  if (req->content_len == 0 || req->content_len > 2048) return false;
+  String body;
+  body.reserve(req->content_len);
+  char buf[256];
+  size_t left = req->content_len;
+  while (left) {
+    int n = httpd_req_recv(req, buf, min(left, sizeof(buf)));
+    if (n <= 0) return false;
+    body.concat(buf, n);
+    left -= n;
+  }
+  return !deserializeJson(doc, body);
+}
+
+static void fillState(JsonDocument &d) {
+  Guard g;
+  d["fw"] = FW_VERSION;
+  d["uptime"] = millis() / 1000;
+  time_t now = time(nullptr);
+  if (now > 1700000000) d["time"] = (uint32_t)now;
+  JsonObject s = d["sensor"].to<JsonObject>();
+  if (!isnan(temperature)) { s["temperature"] = round(temperature * 10) / 10; s["humidity"] = round(humidity); }
+  s["age"] = sensorReadAt ? (millis() - sensorReadAt) / 1000 : -1;
+  s["ok"] = !(activeAlerts & A_SENSOR) && !isnan(temperature);
+  JsonArray outs = d["outputs"].to<JsonArray>();
+  for (auto &o : outputs) {
+    JsonObject j = outs.add<JsonObject>();
+    j["id"] = o.id;
+    j["name"] = o.name;
+    j["on"] = o.on;
+    if (o.pin < 0) { char c[8]; snprintf(c, sizeof(c), "#%02X%02X%02X", o.r, o.g, o.b); j["color"] = c; }
+    else j["gpio"] = o.pin;
+  }
+  JsonObject cam = d["camera"].to<JsonObject>();
+  cam["online"] = camOnline;
+  JsonDocument ci;
+  if (!deserializeJson(ci, camInfo)) { cam["res"] = ci["res"]; cam["sensor"] = ci["sensor"]; cam["light"] = ci["light"]; cam["vflip"] = ci["vflip"]; cam["hmirror"] = ci["hmirror"]; cam["quality"] = ci["quality"]; }
+  JsonArray al = d["alerts"].to<JsonArray>();
+  if (activeAlerts & A_TEMP_HIGH) al.add("temp_high");
+  if (activeAlerts & A_TEMP_LOW) al.add("temp_low");
+  if (activeAlerts & A_HUM_HIGH) al.add("hum_high");
+  if (activeAlerts & A_HUM_LOW) al.add("hum_low");
+  if (activeAlerts & A_SENSOR) al.add("sensor_fault");
+  if (activeAlerts & A_CAMERA) al.add("camera_offline");
+  JsonObject t = d["thresholds"].to<JsonObject>();
+  t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow;
+  JsonObject w = d["wifi"].to<JsonObject>();
+  w["ssid"] = staSsid;
+  w["connected"] = WiFi.status() == WL_CONNECTED;
+  w["rssi"] = WiFi.RSSI();
+  w["ip"] = WiFi.localIP().toString();
+  w["ap"] = apSsid;
+  d["lastEvent"] = nextEventId - 1;
+}
+
+static esp_err_t infoHandler(httpd_req_t *req) {
+  JsonDocument d;
+  d["name"] = "Smart Sentinel";
+  d["fw"] = FW_VERSION;
+  d["mac"] = WiFi.macAddress();
+  d["configured"] = staConfigured;
+  d["pairing"] = pairingActive();
+  d["tls"] = SENTINEL_TLS_SHA256;
+  return sendJson(req, d);
+}
+
+static esp_err_t pairHandler(httpd_req_t *req) {
+  if (!fromLan(req)) return sendError(req, "403 Forbidden", "pair_at_home");
+  JsonDocument in;
+  if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  Guard g;
+  if (!pairingActive()) return sendError(req, "403 Forbidden", "not_pairing");
+  if (strcmp(in["code"] | "", pairCode) != 0) {
+    if (++pairFails >= 5) pairCode[0] = 0;  // five wrong guesses end the pairing window
+    return sendError(req, "403 Forbidden", "wrong_code");
+  }
+  // Replace the oldest token slot (slot order is rotated so 4 phones can stay paired).
+  for (int i = 3; i > 0; i--) tokens[i] = tokens[i - 1];
+  tokens[0] = newToken();
+  saveTokens();
+  pairCode[0] = 0;
+  JsonDocument d;
+  d["token"] = tokens[0];
+  d["mac"] = WiFi.macAddress();
+  d["tls"] = SENTINEL_TLS_SHA256;
+  addEvent("paired", true, 0);
+  return sendJson(req, d);
+}
+
+static esp_err_t stateHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  JsonDocument d;
+  fillState(d);
+  return sendJson(req, d);
+}
+
+static esp_err_t outputHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  JsonDocument in;
+  if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  const char *id = in["id"] | "";
+  if (!strcmp(id, "cam_light")) {
+    String r = camGet(in["on"].as<bool>() ? "/control?light=1" : "/control?light=0");
+    if (!r.length()) return sendError(req, "502 Bad Gateway", "camera_offline");
+    Guard g;
+    strlcpy(camInfo, r.c_str(), sizeof(camInfo));
+  } else {
+    Guard g;
+    Output *o = findOutput(id);
+    if (!o) return sendError(req, "404 Not Found", "unknown_output");
+    if (!in["on"].isNull()) o->on = in["on"];
+    const char *color = in["color"] | "";
+    if (o->pin < 0 && strlen(color) == 7 && color[0] == '#') {
+      uint32_t v = strtoul(color + 1, nullptr, 16);
+      o->r = v >> 16; o->g = v >> 8; o->b = v;
+    }
+    applyOutput(*o);
+    saveOutputs();
+  }
+  JsonDocument d;
+  fillState(d);
+  return sendJson(req, d);
+}
+
+static esp_err_t thresholdsHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  JsonDocument in;
+  if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  {
+    Guard g;
+    thr.enabled = in["enabled"] | thr.enabled;
+    thr.tempHigh = constrain(in["tempHigh"] | thr.tempHigh, -10.0f, 60.0f);
+    thr.tempLow = constrain(in["tempLow"] | thr.tempLow, -10.0f, 60.0f);
+    thr.humHigh = constrain(in["humHigh"] | thr.humHigh, 0.0f, 100.0f);
+    thr.humLow = constrain(in["humLow"] | thr.humLow, 0.0f, 100.0f);
+    saveThresholds();
+  }
+  JsonDocument d;
+  fillState(d);
+  return sendJson(req, d);
+}
+
+static esp_err_t eventsHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  char q[32], v[12];
+  uint32_t since = 0;
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "since", v, sizeof(v)) == ESP_OK) since = strtoul(v, nullptr, 10);
+  JsonDocument d;
+  JsonArray a = d["events"].to<JsonArray>();
+  Guard g;
+  uint32_t first = nextEventId > 32 ? nextEventId - 32 : 1;
+  for (uint32_t id = max(first, since + 1); id < nextEventId; id++) {
+    Event &e = events[(id - 1) % 32];
+    JsonObject j = a.add<JsonObject>();
+    j["id"] = e.id; j["type"] = e.type; j["active"] = e.active; j["value"] = round(e.value * 10) / 10;
+    j["ago"] = millis() / 1000 - e.uptime;
+    if (e.epoch) j["time"] = (uint32_t)e.epoch;
+  }
+  return sendJson(req, d);
+}
+
+// The phone forwards what it reads from Google Home; the hub only shows it on the OLED.
+static esp_err_t ghomeHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  JsonDocument in;
+  if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  Guard g;
+  ghomeCount = 0;
+  for (JsonObject o : in["devices"].as<JsonArray>()) {
+    if (ghomeCount >= 8) break;
+    GHomeDevice &x = ghome[ghomeCount++];
+    strlcpy(x.name, o["name"] | "?", sizeof(x.name));
+    strlcpy(x.kind, o["kind"] | "", sizeof(x.kind));
+    x.on = o["on"] | false;
+    x.online = o["online"] | true;
+  }
+  ghomeAt = millis();
+  JsonDocument d;
+  d["ok"] = true;
+  return sendJson(req, d);
+}
+
+static esp_err_t cameraControlHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  char q[96];
+  String path = "/control";
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) path += String("?") + q;
+  String r = camGet(path.c_str());
+  if (!r.length()) return sendError(req, "502 Bad Gateway", "camera_offline");
+  { Guard g; strlcpy(camInfo, r.c_str(), sizeof(camInfo)); }
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_sendstr(req, r.c_str());
+}
+
+static esp_err_t snapshotHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  // Prefer the frame the live stream already has; otherwise ask the camera for one.
+  int slot = -1;
+  {
+    Guard g;
+    if (published >= 0 && upstreamTask) { slot = published; frames[slot].readers++; }
+  }
+  if (slot >= 0) {
+    httpd_resp_set_type(req, "image/jpeg");
+    esp_err_t r = httpd_resp_send(req, (const char *)frames[slot].data, frames[slot].len);
+    Guard g;
+    frames[slot].readers--;
+    return r;
+  }
+  WiFiClient c;
+  c.setTimeout(3000);  // milliseconds
+  if (!camRequest(c, "/capture")) return sendError(req, "502 Bad Gateway", "camera_offline");
+  httpd_resp_set_type(req, "image/jpeg");
+  uint8_t buf[1024];
+  uint32_t start = millis();
+  while ((c.connected() || c.available()) && millis() - start < 4000) {
+    int n = c.read(buf, sizeof(buf));
+    if (n > 0) { if (httpd_resp_send_chunk(req, (const char *)buf, n) != ESP_OK) break; }
+    else vTaskDelay(1);
+  }
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+// Each phone stream runs in its own task so the API stays responsive while video flows.
+static void streamClientTask(void *arg) {
+  httpd_req_t *req = (httpd_req_t *)arg;
+  static const char *SEP = "\r\n--sentinelframe\r\n";
+  httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=sentinelframe");
+  uint32_t seen = 0, idleSince = millis();
+  bool ok = true;
+  while (ok) {
+    int slot = -1;
+    {
+      Guard g;
+      if (frameSeq != seen && published >= 0) { slot = published; seen = frameSeq; frames[slot].readers++; }
+    }
+    if (slot < 0) {
+      if (millis() - idleSince > 8000) break;  // camera stopped delivering
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+    idleSince = millis();
+    char hdr[80];
+    int n = snprintf(hdr, sizeof(hdr), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)frames[slot].len);
+    ok = httpd_resp_send_chunk(req, SEP, strlen(SEP)) == ESP_OK && httpd_resp_send_chunk(req, hdr, n) == ESP_OK &&
+         httpd_resp_send_chunk(req, (const char *)frames[slot].data, frames[slot].len) == ESP_OK;
+    Guard g;
+    frames[slot].readers--;
+  }
+  {
+    Guard g;
+    subscribers--;
+  }
+  httpd_req_async_handler_complete(req);
+  vTaskDelete(nullptr);
+}
+
+static esp_err_t streamHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  {
+    Guard g;
+    if (!camOnline) return sendError(req, "502 Bad Gateway", "camera_offline");
+    if (subscribers >= 3) return sendError(req, "503 Service Unavailable", "too_many_viewers");
+    subscribers++;
+    if (!upstreamTask) xTaskCreatePinnedToCore(upstreamLoop, "cam_up", 6144, nullptr, 5, &upstreamTask, 0);
+  }
+  httpd_req_t *copy = nullptr;
+  if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
+      xTaskCreatePinnedToCore(streamClientTask, "cam_out", 4096, copy, 5, nullptr, 1) != pdPASS) {
+    Guard g;
+    subscribers--;
+    if (copy) httpd_req_async_handler_complete(copy);
+    return ESP_FAIL;
+  }
+  return ESP_OK;
+}
+
+// ----- home Wi-Fi setup -----
+
+static void saveWifi(const char *ssid, const char *pass) {
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+}
+
+static const char SETUP_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Smart Sentinel setup</title>
+<style>body{font-family:system-ui,sans-serif;max-width:420px;margin:32px auto;padding:0 16px}
+input,select,button{width:100%;box-sizing:border-box;font-size:16px;padding:12px;margin:6px 0 14px;border-radius:12px;border:1px solid #888}
+button{background:#3d5f8f;color:#fff;border:0}</style></head><body>
+<h2>Smart Sentinel</h2><p>เชื่อม Wi-Fi บ้าน / Connect to home Wi-Fi</p>
+<form method="post" action="/setup"><label>Wi-Fi</label><select name="ssid" id="s"></select>
+<label>Password / รหัสผ่าน</label><input name="pass" type="password" autocomplete="off">
+<button>Save / บันทึก</button></form>
+<script>fetch('/setup/scan').then(r=>r.json()).then(l=>{s.innerHTML=l.map(n=>`<option>${n.replace(/</g,'&lt;')}</option>`).join('')})</script>
+</body></html>)HTML";
+
+static esp_err_t setupPageHandler(httpd_req_t *req) {
+  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  httpd_resp_set_type(req, "text/html");
+  return httpd_resp_send(req, SETUP_PAGE, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t setupScanHandler(httpd_req_t *req) {
+  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  int n = WiFi.scanNetworks();
+  JsonDocument d;
+  JsonArray a = d.to<JsonArray>();
+  for (int i = 0; i < n; i++) if (WiFi.SSID(i).length() && !WiFi.SSID(i).startsWith("SmartSentinel-")) a.add(WiFi.SSID(i));
+  WiFi.scanDelete();
+  return sendJson(req, d);
+}
+
+static void urlDecode(char *s) {
+  char *o = s;
+  for (; *s; s++, o++) {
+    if (*s == '+') *o = ' ';
+    else if (*s == '%' && s[1] && s[2]) { char h[3] = {s[1], s[2], 0}; *o = strtol(h, nullptr, 16); s += 2; }
+    else *o = *s;
+  }
+  *o = 0;
+}
+
+static esp_err_t setupPostHandler(httpd_req_t *req) {
+  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  char body[256] = {0}, ssid[100] = {0}, pass[200] = {0};
+  int n = httpd_req_recv(req, body, min((size_t)req->content_len, sizeof(body) - 1));
+  if (n <= 0) return sendError(req, "400 Bad Request", "empty");
+  httpd_query_key_value(body, "ssid", ssid, sizeof(ssid));
+  httpd_query_key_value(body, "pass", pass, sizeof(pass));
+  urlDecode(ssid);
+  urlDecode(pass);
+  if (!ssid[0]) return sendError(req, "400 Bad Request", "no_ssid");
+  saveWifi(ssid, pass);
+  httpd_resp_set_type(req, "text/html");
+  httpd_resp_sendstr(req, "<meta charset=utf-8><p>Saved. The hub restarts and joins the network. / บันทึกแล้ว กำลังรีสตาร์ต</p>");
+  delay(500);
+  ESP.restart();
+  return ESP_OK;
+}
+
+static void startHttp() {
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.max_uri_handlers = 20;
+  cfg.max_open_sockets = 10;
+  cfg.lru_purge_enable = true;
+  cfg.stack_size = 8192;
+  cfg.recv_wait_timeout = 5;
+  cfg.send_wait_timeout = 5;
+  if (httpd_start(&http, &cfg) != ESP_OK) {
+    Serial.println("[http] start failed");
+    return;
+  }
+  httpd_uri_t uris[] = {
+    {.uri = "/", .method = HTTP_GET, .handler = setupPageHandler},
+    {.uri = "/setup", .method = HTTP_POST, .handler = setupPostHandler},
+    {.uri = "/setup/scan", .method = HTTP_GET, .handler = setupScanHandler},
+    {.uri = "/api/info", .method = HTTP_GET, .handler = infoHandler},
+    {.uri = "/api/pair", .method = HTTP_POST, .handler = pairHandler},
+    {.uri = "/api/state", .method = HTTP_GET, .handler = stateHandler},
+    {.uri = "/api/output", .method = HTTP_POST, .handler = outputHandler},
+    {.uri = "/api/thresholds", .method = HTTP_POST, .handler = thresholdsHandler},
+    {.uri = "/api/events", .method = HTTP_GET, .handler = eventsHandler},
+    {.uri = "/api/ghome", .method = HTTP_POST, .handler = ghomeHandler},
+    {.uri = "/api/camera/control", .method = HTTP_GET, .handler = cameraControlHandler},
+    {.uri = "/api/camera/snapshot", .method = HTTP_GET, .handler = snapshotHandler},
+    {.uri = "/api/camera/stream", .method = HTTP_GET, .handler = streamHandler},
+  };
+  for (auto &u : uris) httpd_register_uri_handler(http, &u);
+
+  // HTTPS: the API only (no Wi-Fi setup pages). This is the port to forward on the router.
+  httpd_ssl_config_t ssl = HTTPD_SSL_CONFIG_DEFAULT();
+  ssl.httpd.max_uri_handlers = 16;
+  ssl.httpd.max_open_sockets = 4;  // each TLS session costs ~40 KB
+  ssl.httpd.lru_purge_enable = true;
+  ssl.httpd.ctrl_port = 32770;     // the HTTP server already uses the default control port
+  ssl.httpd.recv_wait_timeout = 10;
+  ssl.httpd.send_wait_timeout = 10;
+  ssl.servercert = (const uint8_t *)SENTINEL_TLS_CERT;
+  ssl.servercert_len = sizeof(SENTINEL_TLS_CERT);
+  ssl.prvtkey_pem = (const uint8_t *)SENTINEL_TLS_KEY;
+  ssl.prvtkey_len = sizeof(SENTINEL_TLS_KEY);
+  ssl.transport_mode = HTTPD_SSL_TRANSPORT_SECURE;
+  ssl.port_secure = 443;
+  if (httpd_ssl_start(&https, &ssl) != ESP_OK) {
+    Serial.println("[https] start failed");
+    return;
+  }
+  for (size_t i = 3; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(https, &uris[i]);
+  Serial.println("[https] listening on 443");
+}
+
+// ---------- serial console ----------
+// status | i2c | camtest | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot
+
+static void serialCommand(String line) {
+  line.trim();
+  if (line == "status") {
+    JsonDocument d;
+    fillState(d);
+    d["oled"] = oledOk;
+    d["heap"] = ESP.getFreeHeap();
+    d["psram"] = ESP.getPsramSize();
+    d["subscribers"] = subscribers;
+    d["frames"] = frameSeq;
+    d["https"] = https != nullptr;
+    serializeJson(d, Serial);
+    Serial.println();
+  } else if (line == "i2c") {
+    for (uint8_t a = 1; a < 127; a++) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) Serial.printf("[i2c] device at 0x%02X\n", a);
+    }
+    Serial.println("[i2c] scan done");
+  } else if (line == "pair") {
+    startPairing();
+  } else if (line.startsWith("wifi ")) {
+    String rest = line.substring(5);
+    int sp = rest.indexOf(' ');
+    String ssid = sp < 0 ? rest : rest.substring(0, sp);
+    String pass = sp < 0 ? "" : rest.substring(sp + 1);
+    saveWifi(ssid.c_str(), pass.c_str());
+    Serial.println("[wifi] saved, restarting");
+    delay(200);
+    ESP.restart();
+  } else if (line == "forget") {
+    prefs.remove("ssid");
+    prefs.remove("pass");
+    Serial.println("[wifi] forgotten, restarting");
+    delay(200);
+    ESP.restart();
+  } else if (line.startsWith("out ")) {
+    int sp = line.indexOf(' ', 4);
+    Guard g;
+    Output *o = findOutput(line.substring(4, sp).c_str());
+    if (o) { o->on = line.substring(sp + 1).toInt(); applyOutput(*o); saveOutputs(); Serial.printf("[out] %s=%d\n", o->id, o->on); }
+    else Serial.println("[out] unknown id");
+  } else if (line == "camtest") {
+    // Pull the camera stream for 5 s through the same path the phones use and report the frame rate.
+    {
+      Guard g;
+      subscribers++;
+      if (!upstreamTask) xTaskCreatePinnedToCore(upstreamLoop, "cam_up", 6144, nullptr, 5, &upstreamTask, 0);
+    }
+    uint32_t f0 = frameSeq, t0 = millis();
+    delay(5000);
+    uint32_t n = frameSeq - f0;
+    size_t len = published >= 0 ? frames[published].len : 0;
+    { Guard g; subscribers--; }
+    Serial.printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len);
+  } else if (line == "reboot") {
+    ESP.restart();
+  } else if (line.length()) {
+    Serial.println("commands: status | i2c | camtest | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot");
+  }
+}
+
+// ---------- setup / loop ----------
+
+void setup() {
+  Serial.begin(115200);
+  lock = xSemaphoreCreateRecursiveMutex();
+  delay(300);
+  Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
+
+  prefs.begin("sentinel");
+  strlcpy(staSsid, prefs.getString("ssid", "").c_str(), sizeof(staSsid));
+  strlcpy(staPass, prefs.getString("pass", "").c_str(), sizeof(staPass));
+  staConfigured = staSsid[0] != 0;
+  for (int i = 0; i < 4; i++) tokens[i] = prefs.getString((String("tok") + i).c_str(), "");
+  thr.tempHigh = prefs.getFloat("t_hi", thr.tempHigh);
+  thr.tempLow = prefs.getFloat("t_lo", thr.tempLow);
+  thr.humHigh = prefs.getFloat("h_hi", thr.humHigh);
+  thr.humLow = prefs.getFloat("h_lo", thr.humLow);
+  thr.enabled = prefs.getBool("t_en", thr.enabled);
+  uint32_t rgb = prefs.getUInt("led_rgb", 0xFFFFFF);
+  outputs[0].r = rgb >> 16; outputs[0].g = rgb >> 8; outputs[0].b = rgb;
+  for (auto &o : outputs) {
+    o.on = prefs.getBool((String("o_") + o.id).c_str(), false);
+    if (o.pin >= 0) pinMode(o.pin, OUTPUT);
+    applyOutput(o);
+  }
+
+  // Frame buffers: PSRAM when the module has it, otherwise internal RAM.
+  for (auto &f : frames) f.data = (uint8_t *)(psramFound() ? ps_malloc(FRAME_MAX) : malloc(FRAME_MAX));
+
+  pinMode(PIN_BOOT, INPUT_PULLUP);
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.beginTransmission(0x3C);
+  oledOk = Wire.endTransmission() == 0;
+  if (oledOk) {
+    oled.setI2CAddress(0x3C << 1);
+    oled.begin();
+    oled.enableUTF8Print();
+  }
+  Serial.printf("[oled] %s\n", oledOk ? "found at 0x3C" : "not found");
+  dht.begin();
+
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(apSsid, sizeof(apSsid), "SmartSentinel-%02X%02X", mac[4], mac[5]);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
+  WiFi.softAP(apSsid, SENTINEL_AP_PASS, 1, 0, 4);
+  Serial.printf("[ap] %s on %s\n", apSsid, AP_IP.toString().c_str());
+  if (staConfigured) {
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(staSsid, staPass);
+    Serial.printf("[wifi] joining %s\n", staSsid);
+  } else {
+    Serial.println("[wifi] no home network yet: join the hub AP and open http://192.168.4.1, or type: wifi <ssid> <password>");
+  }
+  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");  // Thailand, UTC+7; only works with internet
+
+  MDNS.begin("sentinel");
+  MDNS.addService("sentinel", "tcp", 80);
+  MDNS.addServiceTxt("sentinel", "tcp", "fw", FW_VERSION);
+  startHttp();
+  if (tokens[0].length() == 0) startPairing();  // never paired: show a code straight away
+}
+
+void loop() {
+  static uint32_t lastSensor = 0, lastCam = 0, lastOled = 0, bootDown = 0, lastWifiLog = 0;
+  static bool wasConnected = false;
+  uint32_t now = millis();
+
+  if (now - lastSensor > 2000) { lastSensor = now; readSensor(); }
+
+  if (now - lastCam > 5000) {
+    lastCam = now;
+    String r = camGet("/status");
+    bool online = r.length() > 0;
+    {
+      Guard g;
+      if (online) strlcpy(camInfo, r.c_str(), sizeof(camInfo));
+      if (online != camOnline) Serial.printf("[cam] %s\n", online ? "online" : "offline");
+      camOnline = online;
+    }
+    // Only raise "camera offline" after the camera has been seen once, so a hub without a camera stays quiet.
+    static bool everSeen = false;
+    everSeen |= online;
+    Guard g;
+    if (everSeen) updateAlert(A_CAMERA, !online, "camera_offline", 0);
+  }
+
+  bool connected = WiFi.status() == WL_CONNECTED;
+  if (connected != wasConnected) {
+    wasConnected = connected;
+    if (connected) Serial.printf("[wifi] connected %s ip %s ch %d\n", staSsid, WiFi.localIP().toString().c_str(), WiFi.channel());
+    else Serial.println("[wifi] disconnected");
+  }
+  if (staConfigured && !connected && now - lastWifiLog > 30000) { lastWifiLog = now; WiFi.reconnect(); }
+
+  // Hold BOOT for one second to show a pairing code.
+  if (digitalRead(PIN_BOOT) == LOW) {
+    if (!bootDown) bootDown = now;
+    else if (now - bootDown > 1000 && !pairingActive()) startPairing();
+  } else {
+    bootDown = 0;
+  }
+
+  // The RGB LED doubles as an alert light while it is not switched on by the user.
+  static bool alertLit = false;
+  {
+    Guard g;
+    bool want = activeAlerts && !outputs[0].on && (now / 500) % 2;
+    if (want != alertLit) {
+      alertLit = want;
+      if (!outputs[0].on) rgbLedWrite(PIN_RGB_LED, want ? 40 : 0, 0, 0);
+    }
+  }
+
+  if (now - lastOled > 250) { lastOled = now; drawOled(); }
+
+  if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));
+  delay(10);
+}

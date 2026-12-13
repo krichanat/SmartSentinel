@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The hub speaks plain HTTP inside the home network (or through a VPN such as Tailscale/WireGuard).
+     Requests carry a pairing token; nothing is sent to the internet. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

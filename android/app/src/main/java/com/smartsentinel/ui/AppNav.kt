@@ -1,0 +1,167 @@
+package com.smartsentinel.ui
+
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ToggleOn
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ToggleOn
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.NavigationItemIconPosition
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarArrangement
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.window.core.layout.WindowSizeClass
+import com.smartsentinel.R
+import com.smartsentinel.ui.alerts.AlertsScreen
+import com.smartsentinel.ui.camera.CameraScreen
+import com.smartsentinel.ui.devices.DevicesScreen
+import com.smartsentinel.ui.home.HomeScreen
+import com.smartsentinel.ui.settings.PairScreen
+import com.smartsentinel.ui.settings.SettingsScreen
+import kotlinx.serialization.Serializable
+import kotlin.reflect.KClass
+
+@Serializable object HomeRoute
+@Serializable object CameraRoute
+@Serializable object DevicesRoute
+@Serializable object AlertsRoute
+@Serializable object SettingsRoute
+@Serializable object PairRoute
+
+private data class TopLevel(val route: Any, val cls: KClass<*>, val label: Int, val icon: ImageVector, val selectedIcon: ImageVector)
+
+private val topLevels = listOf(
+    TopLevel(HomeRoute, HomeRoute::class, R.string.nav_home, Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
+    TopLevel(CameraRoute, CameraRoute::class, R.string.nav_camera, Icons.Outlined.Videocam, Icons.Filled.Videocam),
+    TopLevel(DevicesRoute, DevicesRoute::class, R.string.nav_devices, Icons.Outlined.ToggleOn, Icons.Filled.ToggleOn),
+    TopLevel(AlertsRoute, AlertsRoute::class, R.string.nav_alerts, Icons.Outlined.Notifications, Icons.Filled.Notifications),
+    TopLevel(SettingsRoute, SettingsRoute::class, R.string.nav_settings, Icons.Outlined.Settings, Icons.Filled.Settings),
+)
+
+/** Navigation actions shared by all screens. */
+class Nav(private val c: NavHostController) {
+    fun back() { c.popBackStack() }
+    fun pair() = c.navigate(PairRoute) { launchSingleTop = true }
+    fun tab(route: Any) = c.navigate(route) {
+        popUpTo(c.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+/**
+ * App shell. Window size classes pick the navigation component, as in the M3 adaptive guidance:
+ * compact width → short navigation bar at the bottom; medium and wider → navigation rail at the start.
+ * A wide but short window (a phone in landscape, under 480dp tall) cannot fit five rail items, so it keeps
+ * the short navigation bar with horizontal items (icon beside label), the M3 Expressive medium-width bar.
+ */
+@Composable
+fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
+    val controller = rememberNavController()
+    val nav = Nav(controller)
+    val entry by controller.currentBackStackEntryAsState()
+    val dest = entry?.destination
+    val isTopLevel = topLevels.any { dest?.hasRoute(it.cls) == true }
+    val sizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
+    val wide = sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
+    val useRail = wide && sizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
+    val state by vm.state.collectAsStateWithLifecycle()
+    val alertCount = state?.alerts?.size ?: 0
+
+    @Composable
+    fun ItemIcon(t: TopLevel, selected: Boolean) {
+        val icon = @Composable { Icon(if (selected) t.selectedIcon else t.icon, contentDescription = null) }
+        if (t.route == AlertsRoute && alertCount > 0) BadgedBox(badge = { Badge { Text("$alertCount") } }) { icon() } else icon()
+    }
+
+    val host = @Composable { modifier: Modifier ->
+        NavHost(controller, startDestination = HomeRoute, modifier = modifier) {
+            composable<HomeRoute> { HomeScreen(vm, nav) }
+            composable<CameraRoute> { CameraScreen(vm) }
+            composable<DevicesRoute> { DevicesScreen(vm, nav) }
+            composable<AlertsRoute> { AlertsScreen(vm) }
+            composable<SettingsRoute> { SettingsScreen(vm, nav) }
+            composable<PairRoute> { PairScreen(vm, nav) }
+        }
+    }
+
+    if (useRail) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            Row(Modifier.fillMaxSize()) {
+                if (isTopLevel) WideNavigationRail {
+                    topLevels.forEach { t ->
+                        val selected = dest?.hasRoute(t.cls) == true
+                        WideNavigationRailItem(
+                            selected = selected,
+                            onClick = { nav.tab(t.route) },
+                            icon = { ItemIcon(t, selected) },
+                            label = { Text(stringResource(t.label)) },
+                            railExpanded = false,
+                        )
+                    }
+                }
+                // The rail already handled the start inset (display cutout, gesture area).
+                host(Modifier.weight(1f).let { if (isTopLevel) it.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else it })
+            }
+        }
+    } else {
+        Scaffold(
+            contentWindowInsets = WindowInsets(0),
+            bottomBar = {
+                if (isTopLevel) ShortNavigationBar(
+                    arrangement = if (wide) ShortNavigationBarArrangement.Centered else ShortNavigationBarArrangement.EqualWeight,
+                ) {
+                    topLevels.forEach { t ->
+                        val selected = dest?.hasRoute(t.cls) == true
+                        ShortNavigationBarItem(
+                            selected = selected,
+                            onClick = { nav.tab(t.route) },
+                            icon = { ItemIcon(t, selected) },
+                            label = { Text(stringResource(t.label)) },
+                            iconPosition = if (wide) NavigationItemIconPosition.Start else NavigationItemIconPosition.Top,
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            host(Modifier.padding(padding).consumeWindowInsets(padding))
+        }
+    }
+}
