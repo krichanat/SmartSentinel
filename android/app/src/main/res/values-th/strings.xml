@@ -69,6 +69,8 @@
 
     <string name="limits">ช่วงที่แจ้งเตือน</string>
     <string name="limits_enabled">เปิดการแจ้งเตือน</string>
+    <string name="alert_light">กะพริบไฟที่ตัวหลัก</string>
+    <string name="alert_light_desc">ไฟ RGB บนตัวหลักกะพริบสีแดงตอนมีการแจ้งเตือน</string>
     <string name="limits_enabled_desc">ตัวหลักตรวจเอง แม้โทรศัพท์ปิดอยู่</string>
     <string name="temp_range">อุณหภูมิ: %1$d–%2$d °C</string>
     <string name="hum_range">ความชื้น: %1$d–%2$d %%</string>
@@ -153,5 +155,45 @@
     <string name="act_camera_offline">กล้องไม่ตอบสนอง</string>
     <string name="act_locked">ล็อกอินผิดหลายครั้ง ลองใหม่ในอีก 1 นาที</string>
     <string name="act_failed">ตัวหลักไม่รับคำสั่งนี้ ลองใหม่อีกครั้ง</string>
+    <string name="section_screen">หน้าจอตัวหลัก</string>
+    <string name="screen_next">เปลี่ยนหน้าถัดไป</string>
+    <string name="screen_next_desc">เปลี่ยนหน้าจอตัวหลักทันที</string>
+    <string name="screen_power">หน้าจอ</string>
+    <string name="screen_power_on">เปิดอยู่ แตะเพื่อปิดเดี๋ยวนี้</string>
+    <string name="screen_power_off">ปิดอยู่ จะติดเมื่อมีมือเข้าใกล้ กด BOOT หรือเปิดจากตรงนี้</string>
+    <string name="screen_sleep">ปิดจอหลังจาก</string>
+    <string name="screen_never">ไม่ปิด</string>
+    <string name="screen_after_s">ไม่มีการใช้งาน %1$d วิ</string>
+    <string name="screen_sleep_hint">จำนวนวินาทีก่อนหน้าจอตัวหลักจะปิดเอง ใส่ 0 = เปิดตลอด</string>
+    <string name="screen_wake">ระยะปลุกจอ</string>
+    <string name="screen_wake_desc">มือเข้าใกล้กว่า %1$.0f ซม. หน้าจอจะติด</string>
+    <string name="screen_wake_no_tof">ไม่พบเซ็นเซอร์วัดระยะ</string>
+    <string name="screen_wake_hint">หน้าจอจะติดเมื่อมีอะไรเข้าใกล้เซ็นเซอร์วัดระยะกว่าค่านี้</string>
+    <string name="screen_page">เปลี่ยนหน้า</string>
+    <string name="screen_every_s">ทุก %1$d วิ</string>
+    <string name="screen_boot_only">เฉพาะตอนกด BOOT หรือสั่งจากแอป</string>
+    <string name="screen_interval_desc">จำนวนวินาทีระหว่างหน้า ใส่ 0 = เปลี่ยนเฉพาะตอนกด BOOT บนตัวหลัก (กดสั้นๆ) หรือกดเปลี่ยนหน้าถัดไป กด BOOT ค้าง 1 วินาทีเพื่อจับคู่โทรศัพท์</string>
+    <string name="section_brightness">ความสว่างหน้าจอ</string>
+    <string name="auto_brightness">ปรับความสว่างอัตโนมัติ</string>
+    <string name="auto_brightness_uncal">ต้องคาลิเบรตก่อน ระหว่างนี้ใช้ความสว่างด้านล่าง</string>
+    <string name="calibrate">คาลิเบรต</string>
+    <string name="calibrate_desc">เซ็นเซอร์แสงตอนนี้: %1$d</string>
+    <string name="manual_brightness">ความสว่าง %1$d%%</string>
+    <string name="calibrate_steps">ปรับแสงในห้องให้เป็นแบบที่ต้องการ เลื่อนแถบจนหน้าจอตัวหลักดูพอดี แล้วกดบันทึก ทำซ้ำในแสงแบบอื่น (สูงสุด 20 จุด) ตัวหลักจะคำนวณความสว่างระหว่างจุดให้เอง</string>
+    <string name="light_now">เซ็นเซอร์แสงตอนนี้</string>
+    <string name="save_point">บันทึกจุดนี้</string>
+    <string name="saved_points">จุดที่บันทึกไว้ (%1$d/20)</string>
+    <string name="clear_all">ล้างทั้งหมด</string>
+    <string name="no_points">ยังไม่มีจุด</string>
+    <string name="point_line">แสง %1$d → %2$d%%</string>
+    <string name="delete_point">ลบจุด</string>
+    <string name="unit_s">วิ</string>
+    <string name="unit_cm">ซม.</string>
+    <string name="range_hint">%1$d–%2$d %3$s</string>
+    <string name="act_cal_full">บันทึกครบ 20 จุดแล้ว ลบจุดเก่าออกก่อน</string>
+    <plurals name="auto_brightness_points">
+        <item quantity="one">ใช้ค่าคาลิเบรต %d จุด</item>
+        <item quantity="other">ใช้ค่าคาลิเบรต %d จุด</item>
+    </plurals>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>

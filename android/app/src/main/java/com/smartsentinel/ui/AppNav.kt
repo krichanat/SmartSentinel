@@ -179,5 +179,6 @@ private fun actionError(key: String): Int = when (key) {
     "camera_offline" -> R.string.act_camera_offline
     "unauthorized", "http_401" -> R.string.link_unauthorized
     "locked", "http_429" -> R.string.act_locked
+    "cal_full" -> R.string.act_cal_full
     else -> R.string.act_failed
 }

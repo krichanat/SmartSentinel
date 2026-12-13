@@ -1,5 +1,9 @@
 package com.smartsentinel.data
 
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -207,6 +211,34 @@ class HubRepository(
             return null
         }
         return act { it.setOutput(id, on, color) }
+    }
+
+    suspend fun setDisplay(fields: JsonObject): String? {
+        if (settings.value.demo) {
+            _state.update { st -> st?.copy(display = demoDisplay(st.display, fields)) }
+            return null
+        }
+        return act { it.setDisplay(fields) }
+    }
+
+    /** What the hub would do with [f], for demo mode. */
+    private fun demoDisplay(d: Display, f: JsonObject): Display {
+        fun int(k: String) = f[k]?.jsonPrimitive?.intOrNull
+        fun bool(k: String) = f[k]?.jsonPrimitive?.booleanOrNull
+        var cal = d.cal
+        int("calAdd")?.let { b -> cal = (cal.filter { kotlin.math.abs(it.light - d.light) > 40 } + CalPoint(d.light, b)).sortedBy { it.light }.take(20) }
+        int("calDelete")?.let { i -> cal = cal.filterIndexed { j, _ -> j != i } }
+        if (bool("calClear") == true) cal = emptyList()
+        return d.copy(
+            pageSeconds = int("pageSeconds") ?: d.pageSeconds,
+            page = if (bool("next") == true) (d.page + 1) % 3 else d.page,
+            on = bool("screen") ?: if (bool("next") == true) true else d.on,
+            sleepSeconds = int("sleepSeconds") ?: d.sleepSeconds,
+            wakeMm = int("wakeMm") ?: d.wakeMm,
+            autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
+            brightness = int("brightness") ?: d.brightness,
+            cal = cal,
+        )
     }
 
     suspend fun setThresholds(t: Thresholds): String? {

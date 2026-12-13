@@ -25,6 +25,7 @@
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <driver/gpio.h>
+#include <VL53L0X.h>
 #include <esp_timer.h>
 #include <ArduinoJson.h>
 #include <esp_http_server.h>
@@ -40,6 +41,8 @@ static const char *FW_VERSION = "1.0.0";
 #define PIN_SCL 9
 #define PIN_DHT 4
 #define PIN_BOOT 0  // BOOT button, read after start-up only
+#define PIN_LIGHT 1   // light sensor OUT/AO (ADC1)
+#define PIN_TOF_XSHUT 15  // optional
 #ifndef PIN_RGB_LED
 #define PIN_RGB_LED 48
 #endif
@@ -71,6 +74,7 @@ static const int OUTPUT_COUNT = sizeof(outputs) / sizeof(outputs[0]);
 struct Thresholds {
   float tempHigh = 35, tempLow = 15, humHigh = 80, humLow = 25;
   bool enabled = true;
+  bool light = true;  // blink the RGB LED red while an alert is active
 } thr;
 
 static float temperature = NAN, humidity = NAN;
@@ -189,6 +193,7 @@ static void saveThresholds() {
   prefs.putFloat("h_hi", thr.humHigh);
   prefs.putFloat("h_lo", thr.humLow);
   prefs.putBool("t_en", thr.enabled);
+  prefs.putBool("t_light", thr.light);
 }
 
 static void saveTokens() {
@@ -215,10 +220,70 @@ static bool pairingActive() { return pairCode[0] && (int32_t)(pairUntil - millis
 
 // ---------- sensor + alerts ----------
 
+// ---------- screen power, ToF wake and brightness ----------
+static VL53L0X tofDev;
+static bool tofOk = false;
+static int tofMm = -1;             // last valid distance, -1 = nothing in range
+static bool screenOn = true;
+static uint32_t screenWakeAt = 0;
+static uint16_t sleepSeconds = 60; // 0 = never sleeps
+static uint16_t wakeMm = 100;      // ToF closer than this (10 cm) wakes the screen
+static bool autoBright = true;
+static uint8_t manualBright = 200; // 1..255, used when auto is off or not calibrated
+static uint8_t curBright = 0;
+static float lightAvg = -1;        // smoothed ADC reading of the light sensor (0..4095)
+static int16_t previewBright = -1; // the app's calibration slider, shown live for a while
+static uint32_t previewUntil = 0;
+struct CalPoint { uint16_t light; uint8_t b; };
+static CalPoint cal[20];           // sorted by light
+static int calCount = 0;
+
+static void wakeScreen() {
+  screenWakeAt = millis();
+  if (screenOn) return;
+  screenOn = true;
+  if (oledOk) oled.setPowerSave(0);
+}
+
+static void sleepScreen() {
+  if (!screenOn) return;
+  screenOn = false;
+  if (oledOk) oled.setPowerSave(1);
+}
+
+// Brightness for a light reading: straight lines between the calibration points, flat beyond the ends.
+static uint8_t calBrightness(float light) {
+  if (calCount == 0) return manualBright;
+  if (light <= cal[0].light) return cal[0].b;
+  for (int i = 1; i < calCount; i++) {
+    if (light <= cal[i].light) {
+      float f = (light - cal[i - 1].light) / float(cal[i].light - cal[i - 1].light);
+      return (uint8_t)lroundf(cal[i - 1].b + f * (cal[i].b - cal[i - 1].b));
+    }
+  }
+  return cal[calCount - 1].b;
+}
+
+static void saveCal() { prefs.putBytes("cal", cal, calCount * sizeof(CalPoint)); }
+
+// Adds a point at the current light level. A point at nearly the same light level is replaced.
+static bool calAdd(uint8_t b) {
+  uint16_t light = (uint16_t)lroundf(max(lightAvg, 0.0f));
+  for (int i = 0; i < calCount; i++)
+    if (abs((int)cal[i].light - (int)light) <= 40) { cal[i].b = b; saveCal(); return true; }
+  if (calCount >= 20) return false;
+  int i = calCount++;
+  while (i > 0 && cal[i - 1].light > light) { cal[i] = cal[i - 1]; i--; }
+  cal[i] = {light, b};
+  saveCal();
+  return true;
+}
+
 static void updateAlert(uint8_t bit, bool cond, const char *type, float value) {
   bool was = activeAlerts & bit;
   if (cond == was) return;
   if (cond) activeAlerts |= bit; else activeAlerts &= ~bit;
+  if (cond) wakeScreen();
   addEvent(type, cond, value);
 }
 
@@ -368,6 +433,16 @@ static void upstreamLoop(void *) {
 
 static int page = 0;
 static uint32_t pageAt = 0;
+static uint16_t pageSeconds = 4;  // 0 = pages change only with BOOT or the app
+
+static int pageCount() { return ghomeCount ? 4 : 3; }
+
+// Next OLED page: a short press of BOOT, the app, or the auto-rotate timer.
+static void nextPage() {
+  Guard g;
+  page = (page + 1) % pageCount();
+  pageAt = millis();
+}
 
 static void drawHeader(const char *title) {
   oled.setFont(u8g2_font_6x12_tr);
@@ -382,6 +457,8 @@ static void drawHeader(const char *title) {
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
+  if (pairingActive() || !staConfigured) wakeScreen();  // codes and setup info are always shown
+  if (!screenOn) return;
   oled.clearBuffer();
   if (pairingActive()) {
     drawHeader("Pair phone");
@@ -410,10 +487,8 @@ static void drawOled() {
     if (activeAlerts & A_SENSOR) { oled.drawStr(0, y, "Sensor fault"); y += 13; }
     if ((activeAlerts & A_CAMERA) && y < 64) oled.drawStr(0, y, "Camera offline");
   } else {
-    if (millis() - pageAt > 4000) {
-      pageAt = millis();
-      page = (page + 1) % (ghomeCount ? 4 : 3);
-    }
+    if (pageSeconds && millis() - pageAt > pageSeconds * 1000UL) nextPage();
+    if (page >= pageCount()) page = 0;  // the Google Home page went away
     char s[40];
     switch (page) {
       case 0: {
@@ -592,7 +667,14 @@ static void fillState(JsonDocument &d) {
   if (activeAlerts & A_SENSOR) al.add("sensor_fault");
   if (activeAlerts & A_CAMERA) al.add("camera_offline");
   JsonObject t = d["thresholds"].to<JsonObject>();
-  t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow;
+  t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
+  JsonObject disp = d["display"].to<JsonObject>();
+  disp["pageSeconds"] = pageSeconds; disp["page"] = page;
+  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm;
+  disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
+  disp["light"] = (int)lroundf(max(lightAvg, 0.0f)); disp["tof"] = tofOk; disp["distance"] = tofMm;
+  JsonArray ca = disp["cal"].to<JsonArray>();
+  for (int i = 0; i < calCount; i++) { JsonObject p = ca.add<JsonObject>(); p["light"] = cal[i].light; p["b"] = cal[i].b; }
   JsonObject w = d["wifi"].to<JsonObject>();
   w["ssid"] = staSsid;
   w["connected"] = WiFi.status() == WL_CONNECTED;
@@ -678,6 +760,7 @@ static esp_err_t thresholdsHandler(httpd_req_t *req) {
   {
     Guard g;
     thr.enabled = in["enabled"] | thr.enabled;
+    thr.light = in["light"] | thr.light;
     thr.tempHigh = constrain(in["tempHigh"] | thr.tempHigh, -10.0f, 60.0f);
     thr.tempLow = constrain(in["tempLow"] | thr.tempLow, -10.0f, 60.0f);
     thr.humHigh = constrain(in["humHigh"] | thr.humHigh, 0.0f, 100.0f);
@@ -887,6 +970,51 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// POST /api/display: any of
+//   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
+//   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance), screen: true/false,
+//   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
+//   calAdd 1..255 (point at the current light level), calDelete index, calClear: true
+static esp_err_t displayHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  JsonDocument in;
+  if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  if (!in["pageSeconds"].isNull()) {
+    Guard g;
+    pageSeconds = constrain(in["pageSeconds"].as<int>(), 0, 300);
+    prefs.putUShort("page_s", pageSeconds);
+    pageAt = millis();
+  }
+  if (in["next"] | false) { nextPage(); Guard g; wakeScreen(); }
+  {
+    Guard g;
+    if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
+    if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
+    if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
+    if (!in["brightness"].isNull()) { manualBright = constrain(in["brightness"].as<int>(), 1, 255); prefs.putUChar("man_b", manualBright); }
+    if (!in["screen"].isNull()) { if (in["screen"].as<bool>()) wakeScreen(); else sleepScreen(); }
+    if (!in["preview"].isNull()) {
+      int p = in["preview"].as<int>();
+      previewBright = p < 0 ? -1 : constrain(p, 1, 255);
+      previewUntil = millis() + 20000;
+      if (previewBright >= 0) wakeScreen();
+    }
+    if (!in["calClear"].isNull() && in["calClear"].as<bool>()) { calCount = 0; saveCal(); }
+    if (!in["calDelete"].isNull()) {
+      int i = in["calDelete"].as<int>();
+      if (i >= 0 && i < calCount) { for (; i < calCount - 1; i++) cal[i] = cal[i + 1]; calCount--; saveCal(); }
+    }
+  }
+  if (!in["calAdd"].isNull()) {
+    bool ok;
+    { Guard g; ok = calAdd(constrain(in["calAdd"].as<int>(), 1, 255)); previewBright = -1; }
+    if (!ok) return sendError(req, "409 Conflict", "cal_full");
+  }
+  JsonDocument d;
+  fillState(d);
+  return sendJson(req, d);
+}
+
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.max_uri_handlers = 20;
@@ -910,6 +1038,7 @@ static void startHttp() {
     {.uri = "/api/thresholds", .method = HTTP_POST, .handler = thresholdsHandler},
     {.uri = "/api/events", .method = HTTP_GET, .handler = eventsHandler},
     {.uri = "/api/ghome", .method = HTTP_POST, .handler = ghomeHandler},
+    {.uri = "/api/display", .method = HTTP_POST, .handler = displayHandler},
     {.uri = "/api/camera/control", .method = HTTP_GET, .handler = cameraControlHandler},
     {.uri = "/api/camera/snapshot", .method = HTTP_GET, .handler = snapshotHandler},
     {.uri = "/api/camera/stream", .method = HTTP_GET, .handler = streamHandler},
@@ -960,6 +1089,22 @@ static void serialCommand(String line) {
       if (Wire.endTransmission() == 0) Serial.printf("[i2c] device at 0x%02X\n", a);
     }
     Serial.println("[i2c] scan done");
+  } else if (line.startsWith("tof")) {
+    // "tof [seconds]": live ToF distance and light reading (default 30 s).
+    int secs = line.length() > 4 ? constrain(line.substring(4).toInt(), 1, 120) : 30;
+    if (!tofOk) { Serial.println("[tof] NOT found"); return; }
+    for (uint32_t end = millis() + secs * 1000UL; millis() < end;) {
+      int mm; uint8_t st; uint16_t sig, amb;
+      {
+        Guard g;
+        mm = tofDev.readRangeContinuousMillimeters();
+        st = (tofDev.readReg(0x14) >> 3) & 0x0F; sig = tofDev.readReg16Bit(0x14 + 6); amb = tofDev.readReg16Bit(0x14 + 8);
+      }
+      // status 11 = valid; signal/ambient in MCPS (9.7 fixed point)
+      Serial.printf("[tof] %d st=%u sig=%.2f amb=%.2f light=%d\n", st == 11 ? mm : 8190, st, sig / 128.0, amb / 128.0, analogRead(PIN_LIGHT));
+      delay(100);
+    }
+    Serial.println("[tof] done");
   } else if (line == "pair") {
     startPairing();
   } else if (line.startsWith("wifi ")) {
@@ -999,10 +1144,13 @@ static void serialCommand(String line) {
     bool jpeg = d && len > 4 && d[0] == 0xFF && d[1] == 0xD8 && d[len - 2] == 0xFF && d[len - 1] == 0xD9;
     { Guard g; subscribers--; }
     Serial.printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes, jpeg %s\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len, jpeg ? "ok" : "BAD");
+  } else if (line == "page") {
+    nextPage();
+    Serial.printf("[oled] page %d\n", page);
   } else if (line == "reboot") {
     ESP.restart();
   } else if (line.length()) {
-    Serial.println("commands: status | i2c | camtest | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot");
+    Serial.println("commands: status | i2c | tof [s] | camtest | page | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot");
   }
 }
 
@@ -1025,6 +1173,14 @@ void setup() {
   thr.humHigh = prefs.getFloat("h_hi", thr.humHigh);
   thr.humLow = prefs.getFloat("h_lo", thr.humLow);
   thr.enabled = prefs.getBool("t_en", thr.enabled);
+  thr.light = prefs.getBool("t_light", thr.light);
+  pageSeconds = prefs.getUShort("page_s", pageSeconds);
+  sleepSeconds = prefs.getUShort("sleep_s", sleepSeconds);
+  wakeMm = prefs.getUShort("wake_mm", wakeMm);
+  autoBright = prefs.getBool("auto_b", autoBright);
+  manualBright = prefs.getUChar("man_b", manualBright);
+  calCount = min((int)(prefs.getBytesLength("cal") / sizeof(CalPoint)), 20);
+  if (calCount) prefs.getBytes("cal", cal, calCount * sizeof(CalPoint));
   uint32_t rgb = prefs.getUInt("led_rgb", 0xFFFFFF);
   outputs[0].r = rgb >> 16; outputs[0].g = rgb >> 8; outputs[0].b = rgb;
   for (auto &o : outputs) {
@@ -1046,7 +1202,17 @@ void setup() {
     oled.enableUTF8Print();
   }
   Serial.printf("[oled] %s\n", oledOk ? "found at 0x3C" : "not found");
+  tofDev.setTimeout(100);
+  tofOk = tofDev.init();
+  if (tofOk) {
+    tofDev.setSignalRateLimit(0.1);            // hands are weak reflectors
+    tofDev.setMeasurementTimingBudget(66000);  // ~15 readings a second, steadier than the default
+    tofDev.startContinuous(0);
+  }
+  Serial.printf("[tof] %s\n", tofOk ? "VL53L0X found at 0x29" : "not found");
+  screenWakeAt = millis();
   pinMode(PIN_DHT, INPUT_PULLUP);
+  analogSetPinAttenuation(PIN_LIGHT, ADC_11db);
 
   uint8_t mac[6];
   WiFi.macAddress(mac);
@@ -1108,11 +1274,17 @@ void loop() {
   }
   if (staConfigured && !connected && now - lastWifiLog > 30000) { lastWifiLog = now; WiFi.reconnect(); }
 
-  // Hold BOOT for one second to show a pairing code.
+  // BOOT: a short press shows the next screen page; holding it for one second shows a pairing code.
+  static bool bootLong = false;
   if (digitalRead(PIN_BOOT) == LOW) {
-    if (!bootDown) bootDown = now;
-    else if (now - bootDown > 1000 && !pairingActive()) startPairing();
+    if (!bootDown) { bootDown = now; bootLong = false; }
+    else if (!bootLong && now - bootDown > 1000) { bootLong = true; if (!pairingActive()) startPairing(); }
   } else {
+    if (bootDown && !bootLong && now - bootDown > 40) {  // 40 ms debounce
+      bool wasOn = screenOn;
+      { Guard g; wakeScreen(); }
+      if (wasOn) nextPage();  // the first press only wakes the screen
+    }
     bootDown = 0;
   }
 
@@ -1120,11 +1292,40 @@ void loop() {
   static bool alertLit = false;
   {
     Guard g;
-    bool want = activeAlerts && !outputs[0].on && (now / 500) % 2;
+    bool want = activeAlerts && thr.light && !outputs[0].on && (now / 500) % 2;
     if (want != alertLit) {
       alertLit = want;
       if (!outputs[0].on) rgbLedWrite(PIN_RGB_LED, want ? 40 : 0, 0, 0);
     }
+  }
+
+  // ToF: two readings in a row closer than wakeMm wake the screen (one stray reading does not).
+  static uint32_t lastTof = 0;
+  static uint8_t nearCount = 0;
+  if (tofOk && now - lastTof > 30) {
+    lastTof = now;
+    Guard g;
+    if (tofDev.readReg(0x13) & 0x07) {  // a new reading is ready
+      int mm = tofDev.readRangeContinuousMillimeters();
+      bool valid = !tofDev.timeoutOccurred() && ((tofDev.readReg(0x14) >> 3) & 0x0F) == 11 && mm < 8000;
+      tofMm = valid ? mm : -1;
+      nearCount = valid && mm < wakeMm ? min(nearCount + 1, 10) : 0;
+      if (nearCount >= 2) wakeScreen();
+    }
+  }
+
+  // Light sensor and screen brightness, five times a second.
+  static uint32_t lastLight = 0;
+  if (now - lastLight > 200) {
+    lastLight = now;
+    int raw = analogRead(PIN_LIGHT);
+    Guard g;
+    lightAvg = lightAvg < 0 ? raw : lightAvg * 0.8f + raw * 0.2f;
+    if (previewBright >= 0 && (int32_t)(now - previewUntil) > 0) previewBright = -1;
+    uint8_t want = previewBright >= 0 ? previewBright : autoBright ? calBrightness(lightAvg) : manualBright;
+    if (oledOk && abs((int)want - (int)curBright) >= 2) { curBright = want; oled.setContrast(want); }
+    if (screenOn && sleepSeconds && previewBright < 0 && !pairingActive() && staConfigured &&
+        (int32_t)(millis() - screenWakeAt) > (int32_t)(sleepSeconds * 1000UL)) sleepScreen();  // screenWakeAt can be newer than `now`
   }
 
   if (now - lastOled > 250) { lastOled = now; drawOled(); }

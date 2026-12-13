@@ -1,0 +1,222 @@
+package com.smartsentinel.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewCarousel
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.smartsentinel.R
+import com.smartsentinel.data.Display
+import com.smartsentinel.ui.SentinelViewModel
+import com.smartsentinel.ui.components.SectionHeader
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private fun pct(b: Int) = (b * 100 + 127) / 255
+
+/**
+ * Settings for the hub's OLED: power, sleep timer, ToF wake distance, page timer,
+ * and brightness (manual, or automatic from the light sensor through up to 20 calibration points).
+ */
+@Composable
+fun HubScreenSection(vm: SentinelViewModel, d: Display) {
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var calibrating by rememberSaveable { mutableStateOf(false) }
+
+    SectionHeader(stringResource(R.string.section_screen))
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Toggle(0, 5, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+            stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
+        Item(1, 5, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+            if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
+        Item(2, 5, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+            if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
+        Item(3, 5, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+            if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
+        Item(4, 5, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+    }
+
+    SectionHeader(stringResource(R.string.section_brightness))
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Toggle(0, 2, Icons.Filled.BrightnessAuto, stringResource(R.string.auto_brightness),
+            if (d.cal.isEmpty()) stringResource(R.string.auto_brightness_uncal)
+            else pluralStringResource(R.plurals.auto_brightness_points, d.cal.size, d.cal.size), d.autoBrightness) { vm.display("autoBrightness" to it) }
+        Item(1, 2, Icons.Filled.Tune, stringResource(R.string.calibrate), stringResource(R.string.calibrate_desc, d.light)) { calibrating = true }
+    }
+    if (!d.autoBrightness || d.cal.isEmpty()) {
+        var manual by remember(d.brightness) { mutableFloatStateOf(d.brightness.toFloat()) }
+        Text(
+            stringResource(R.string.manual_brightness, pct(manual.roundToInt())),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+        )
+        Slider(
+            value = manual,
+            onValueChange = { manual = it },
+            onValueChangeFinished = { vm.display("brightness" to manual.roundToInt()) },
+            valueRange = 1f..255f,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+
+    when (editing) {
+        "sleep" -> NumberDialog(stringResource(R.string.screen_sleep), stringResource(R.string.screen_sleep_hint), d.sleepSeconds, 0..3600,
+            stringResource(R.string.unit_s), { editing = null }) { vm.display("sleepSeconds" to it); editing = null }
+        "wake" -> NumberDialog(stringResource(R.string.screen_wake), stringResource(R.string.screen_wake_hint), d.wakeMm / 10, 2..100,
+            stringResource(R.string.unit_cm), { editing = null }) { vm.display("wakeMm" to it * 10); editing = null }
+        "page" -> NumberDialog(stringResource(R.string.screen_page), stringResource(R.string.screen_interval_desc), d.pageSeconds, 0..300,
+            stringResource(R.string.unit_s), { editing = null }) { vm.display("pageSeconds" to it); editing = null }
+    }
+    if (calibrating) CalibrationSheet(vm, d) { calibrating = false }
+}
+
+@Composable
+private fun Item(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, onClick: () -> Unit) {
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+        leadingContent = { Icon(icon, contentDescription = null) },
+        supportingContent = { Text(supporting) },
+    ) { Text(title) }
+}
+
+@Composable
+private fun Toggle(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    SegmentedListItem(
+        checked = checked,
+        onCheckedChange = onChange,
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+        leadingContent = { Icon(icon, contentDescription = null) },
+        supportingContent = { Text(supporting) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+    ) { Text(title) }
+}
+
+/** A whole number in [range], typed exactly (to the second or centimetre). */
+@Composable
+private fun NumberDialog(title: String, hint: String, initial: Int, range: IntRange, unit: String, onDismiss: () -> Unit, onSave: (Int) -> Unit) {
+    var text by rememberSaveable { mutableStateOf(initial.toString()) }
+    val value = text.toIntOrNull()
+    val valid = value != null && value in range
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(hint)
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { t -> text = t.filter { it.isDigit() }.take(4) },
+                    singleLine = true,
+                    isError = !valid,
+                    suffix = { Text(unit) },
+                    supportingText = { Text(stringResource(R.string.range_hint, range.first, range.last, unit)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { value?.let(onSave) }, enabled = valid) { Text(stringResource(R.string.save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/**
+ * Brightness calibration: the hub shows the slider's brightness live; "Save point" stores it against
+ * the light level right now. Between saved points the hub draws straight lines.
+ */
+@Composable
+private fun CalibrationSheet(vm: SentinelViewModel, d: Display, onDismiss: () -> Unit) {
+    var b by remember { mutableFloatStateOf(d.current.coerceIn(1, 255).toFloat()) }
+    var touched by remember { mutableStateOf(false) }
+    // Live preview on the hub, a moment after the slider stops moving.
+    LaunchedEffect(b, touched) {
+        if (!touched) return@LaunchedEffect
+        delay(150)
+        vm.display("preview" to b.roundToInt())
+    }
+    ModalBottomSheet(onDismissRequest = { vm.display("preview" to -1); onDismiss() }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding()) {
+            Text(stringResource(R.string.calibrate), style = MaterialTheme.typography.headlineSmall)
+            Text(
+                stringResource(R.string.calibrate_steps),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(stringResource(R.string.light_now), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 24.dp))
+            Text(d.light.toString(), style = MaterialTheme.typography.displaySmall)
+            Text(stringResource(R.string.manual_brightness, pct(b.roundToInt())), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
+            Slider(value = b, onValueChange = { b = it; touched = true }, valueRange = 1f..255f)
+            Button(
+                onClick = { vm.display("calAdd" to b.roundToInt()) },
+                enabled = d.cal.size < 20 || d.cal.any { kotlin.math.abs(it.light - d.light) <= 40 },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            ) { Text(stringResource(R.string.save_point)) }
+
+            Row(Modifier.fillMaxWidth().padding(top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(stringResource(R.string.saved_points, d.cal.size), style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 12.dp))
+                if (d.cal.isNotEmpty()) TextButton(onClick = { vm.display("calClear" to true) }) { Text(stringResource(R.string.clear_all)) }
+            }
+            if (d.cal.isEmpty()) {
+                Text(stringResource(R.string.no_points), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            d.cal.forEachIndexed { i, p ->
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.point_line, p.light, pct(p.b))) },
+                    trailingContent = {
+                        IconButton(onClick = { vm.display("calDelete" to i) }) {
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_point))
+                        }
+                    },
+                )
+            }
+            Text("", Modifier.padding(bottom = 16.dp))
+        }
+    }
+}

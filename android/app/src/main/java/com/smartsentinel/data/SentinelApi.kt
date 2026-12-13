@@ -89,6 +89,10 @@ class SentinelApi(private val base: String, private val token: String?, private 
     suspend fun setThresholds(t: Thresholds): HubState =
         json.decodeFromString(call("/api/thresholds", json.encodeToString(Thresholds.serializer(), t)))
 
+    /** Changes OLED settings; see POST /api/display in the hub firmware for the fields. */
+    suspend fun setDisplay(fields: JsonObject): HubState =
+        json.decodeFromString(call("/api/display", fields.toString()))
+
     suspend fun cameraControl(query: String): JsonObject =
         json.decodeFromString(call("/api/camera/control?$query", timeoutMs = 6000))
 

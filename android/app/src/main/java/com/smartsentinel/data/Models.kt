@@ -17,7 +17,31 @@ data class HubState(
     val lastEvent: Long = 0,
     /** Changes every time the hub starts; event ids restart from 1 then. */
     val boot: Long = 0,
+    val display: Display = Display(),
 )
+
+/**
+ * The hub's OLED. [pageSeconds] 0 = pages change only with BOOT or the app; [sleepSeconds] 0 = never sleeps.
+ * [light] is the raw light-sensor reading (0..4095) and [cal] maps readings to brightness (1..255).
+ */
+@Serializable
+data class Display(
+    val pageSeconds: Int = 4,
+    val page: Int = 0,
+    val on: Boolean = true,
+    val sleepSeconds: Int = 60,
+    val wakeMm: Int = 100,
+    val autoBrightness: Boolean = true,
+    val brightness: Int = 200,
+    val current: Int = 200,
+    val light: Int = 0,
+    val tof: Boolean = false,
+    val distance: Int = -1,
+    val cal: List<CalPoint> = emptyList(),
+)
+
+@Serializable
+data class CalPoint(val light: Int, val b: Int)
 
 @Serializable
 data class Sensor(
@@ -54,6 +78,8 @@ data class Thresholds(
     val tempLow: Double = 15.0,
     val humHigh: Double = 80.0,
     val humLow: Double = 25.0,
+    /** Blink the hub's RGB light red while an alert is active. */
+    val light: Boolean = true,
 )
 
 @Serializable

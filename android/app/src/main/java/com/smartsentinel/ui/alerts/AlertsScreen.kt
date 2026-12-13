@@ -95,10 +95,20 @@ private fun LimitsEditor(t: Thresholds, enabled: Boolean, onSave: (Thresholds) -
             checked = t.enabled,
             onCheckedChange = { onSave(t.copy(enabled = it)) },
             enabled = enabled,
-            shapes = ListItemDefaults.segmentedShapes(0, 1),
+            shapes = ListItemDefaults.segmentedShapes(0, 2),
+            modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
             supportingContent = { Text(stringResource(R.string.limits_enabled_desc)) },
             trailingContent = { Switch(checked = t.enabled, onCheckedChange = null, enabled = enabled) },
         ) { Text(stringResource(R.string.limits_enabled)) }
+        SegmentedListItem(
+            checked = t.light,
+            onCheckedChange = { onSave(t.copy(light = it)) },
+            enabled = enabled && t.enabled,
+            shapes = ListItemDefaults.segmentedShapes(1, 2),
+            modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+            supportingContent = { Text(stringResource(R.string.alert_light_desc)) },
+            trailingContent = { Switch(checked = t.light, onCheckedChange = null, enabled = enabled && t.enabled) },
+        ) { Text(stringResource(R.string.alert_light)) }
 
         Text(
             stringResource(R.string.temp_range, temp.start.roundToInt(), temp.endInclusive.roundToInt()),

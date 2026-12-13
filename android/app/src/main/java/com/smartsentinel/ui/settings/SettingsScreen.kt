@@ -106,6 +106,7 @@ fun SettingsScreen(vm: SentinelViewModel, nav: Nav) {
                         Toggle(0, 2, Icons.Filled.NotificationsActive, stringResource(R.string.alerts_toggle), stringResource(R.string.alerts_toggle_desc), s.alerts) { vm.setAlerts(it) }
                         Toggle(1, 2, Icons.Filled.Sync, stringResource(R.string.monitor_toggle), stringResource(R.string.monitor_toggle_desc), s.monitor) { vm.setMonitor(it) }
                     }
+                    if (s.paired || s.demo) HubScreenSection(vm, state?.display ?: com.smartsentinel.data.Display())
                     SectionHeader(stringResource(R.string.section_language))
                     LanguagePicker()
                     SectionHeader(stringResource(R.string.section_other))

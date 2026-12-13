@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.smartsentinel.SentinelApp
 import com.smartsentinel.data.Thresholds
 import com.smartsentinel.service.MonitorService
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -34,6 +36,18 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setOutput(id: String, on: Boolean? = null, color: String? = null) = launchAct { repo.setOutput(id, on, color) }
     fun setThresholds(t: Thresholds) = launchAct { repo.setThresholds(t) }
+    /** Sends hub screen settings, e.g. display("sleepSeconds" to 30). */
+    fun display(vararg fields: Pair<String, Any>) = launchAct {
+        repo.setDisplay(buildJsonObject {
+            fields.forEach { (k, v) ->
+                when (v) {
+                    is Boolean -> put(k, v)
+                    is Number -> put(k, v)
+                    else -> put(k, v.toString())
+                }
+            }
+        })
+    }
     fun cameraControl(query: String) = launchAct { repo.cameraControl(query) }
     fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
     suspend fun snapshot(): Bitmap? = repo.snapshot()
