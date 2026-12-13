@@ -24,8 +24,13 @@
 | DHT11 (โมดูล 3 ขา) | + / − / DATA | 3V3 / GND / **GPIO4** |
 | เอาต์พุต 1 (รีเลย์/LED) | IN | **GPIO5** |
 | เอาต์พุต 2 | IN | **GPIO6** |
+| ToF VL53L0X (I²C, 0x29) | VIN / GND / SDA / SCL / XSHUT | 3V3 / GND / **GPIO8** / **GPIO9** / **GPIO15** (XSHUT ไม่บังคับ) |
+| PIR HC-SR501 | VCC / OUT / GND | **5V** / **GPIO7** / GND |
+| เซ็นเซอร์แสง LDR (LM393) | VCC / GND / AO | **3V3** / GND / **GPIO1** (DO ไม่ต่อ) |
 | ไฟ RGB บนบอร์ด | | GPIO48 (มีบนบอร์ดอยู่แล้ว) |
-| ปุ่ม BOOT | | GPIO0 (กดค้าง 1 วิ = แสดงรหัสจับคู่) |
+| ปุ่ม BOOT | | GPIO0 (กดสั้น = เปลี่ยนหน้าจอ, กดค้าง 1 วิ = แสดงรหัสจับคู่) |
+
+ไดอะแกรม: [docs/wiring-desk.png](docs/wiring-desk.png)
 
 ESP32-CAM ไม่ต้องต่อสายกับ S3 แค่ใช้ไฟ 5V ที่จ่ายได้อย่างน้อย 1A (ถ้าไฟไม่พอ กล้องจะรีบูตเอง)
 

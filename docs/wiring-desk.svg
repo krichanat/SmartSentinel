@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 760" font-family="Noto Sans Thai, Noto Sans, sans-serif">
+<rect width="1100" height="760" fill="#fff"/>
+<text x="40" y="48" font-size="26" font-weight="700" fill="#1b1b1f">Smart Sentinel: วงจรเพิ่ม ToF + PIR + เซ็นเซอร์แสง</text>
+<text x="40" y="76" font-size="15" fill="#5d5e67">ของเดิม (OLED, DHT11, เอาต์พุต) ต่อไว้เหมือนเดิม ไม่ต้องย้าย</text>
+<!-- ESP32-S3 -->
+<rect x="420" y="120" width="260" height="560" rx="14" fill="#1d3b6a"/>
+<text x="550" y="160" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">ESP32-S3 DevKit</text>
+<g font-size="16" fill="#fff" font-family="monospace">
+<text x="440" y="220">3V3</text><text x="440" y="300">GND</text><text x="440" y="380">GPIO8 SDA</text><text x="440" y="440">GPIO9 SCL</text>
+<text x="660" y="220" text-anchor="end">5V</text><text x="660" y="330" text-anchor="end">GPIO7</text><text x="660" y="470" text-anchor="end">GPIO1</text><text x="440" y="510">GPIO15</text>
+<text x="440" y="620" fill="#9fb4d6">(OLED อยู่ที่ 8/9 แล้ว)</text>
+</g>
+<!-- ToF -->
+<rect x="40" y="300" width="250" height="230" rx="12" fill="#e8f0e8" stroke="#2e7d32" stroke-width="2"/>
+<text x="165" y="335" font-size="19" font-weight="700" text-anchor="middle" fill="#1b5e20">ToF VL53L0X</text>
+<text x="165" y="357" font-size="13" text-anchor="middle" fill="#33691e">วัดระยะ &lt; 8 ซม. → เปิดจอ</text>
+<g font-size="16" font-family="monospace" fill="#1b1b1f">
+<text x="270" y="390" text-anchor="end">VIN</text><text x="270" y="420" text-anchor="end">GND</text><text x="270" y="450" text-anchor="end">SDA</text><text x="270" y="480" text-anchor="end">SCL</text><text x="270" y="510" text-anchor="end">XSHUT</text></g>
+<!-- PIR -->
+<rect x="820" y="150" width="240" height="210" rx="12" fill="#fff3e0" stroke="#e65100" stroke-width="2"/>
+<text x="940" y="185" font-size="19" font-weight="700" text-anchor="middle" fill="#bf360c">PIR HC-SR501</text>
+<text x="940" y="207" font-size="13" text-anchor="middle" fill="#bf360c">มีคนนั่งที่โต๊ะ</text>
+<g font-size="16" font-family="monospace" fill="#1b1b1f"><text x="840" y="250">VCC</text><text x="840" y="290">OUT</text><text x="840" y="330">GND</text></g>
+<!-- LDR -->
+<rect x="820" y="420" width="240" height="210" rx="12" fill="#f3e5f5" stroke="#6a1b9a" stroke-width="2"/>
+<text x="940" y="455" font-size="19" font-weight="700" text-anchor="middle" fill="#4a148c">LDR (LM393)</text>
+<text x="940" y="477" font-size="13" text-anchor="middle" fill="#4a148c">วัดแสง → ปรับความสว่างจอ</text>
+<g font-size="16" font-family="monospace" fill="#1b1b1f"><text x="840" y="520">VCC</text><text x="840" y="550">GND</text><text x="840" y="580">AO</text><text x="840" y="610" fill="#9e9e9e">DO ไม่ต่อ</text></g>
+<!-- wires -->
+<g fill="none" stroke-width="3" stroke-linecap="round">
+<path d="M280 385 H350 V215 H430" stroke="#d32f2f"/>
+<path d="M280 415 H360 V295 H430" stroke="#212121"/>
+<path d="M280 445 H370 V375 H430" stroke="#1565c0"/>
+<path d="M280 475 H380 V435 H430" stroke="#f9a825"/>
+<path d="M280 505 H430" stroke="#6d4c41" stroke-dasharray="7 6"/>
+<path d="M835 245 H760 V215 H670" stroke="#e53935"/>
+<path d="M835 285 H730 V325 H670" stroke="#ef6c00"/>
+<path d="M835 325 H790 V660 H400 V295 H430" stroke="#212121"/>
+<path d="M835 515 H800 V700 H340 V215 H430" stroke="#d32f2f"/>
+<path d="M835 545 H790" stroke="#212121"/>
+<path d="M835 575 H720 V465 H670" stroke="#8e24aa"/>
+</g>
+<g fill="#212121"><circle cx="790" cy="545" r="5"/><circle cx="400" cy="295" r="5"/><circle cx="340" cy="215" r="5"/></g>
+<text x="40" y="575" font-size="14" fill="#5d5e67">XSHUT (เส้นประ) ไม่บังคับ ถ้าโมดูลไม่มีขานี้ข้ามได้</text>
+<text x="40" y="720" font-size="14" fill="#5d5e67">PIR ใช้ไฟ 5V แต่ขา OUT ออก 3.3V ต่อเข้า GPIO ตรงได้ · LDR ต้องใช้ 3V3 เท่านั้น (ถ้าใช้ 5V ขา AO จะเกินที่ ESP32 รับได้)</text>
+</svg>
