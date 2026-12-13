@@ -107,4 +107,6 @@ $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel
 
 สคริปต์ทดสอบใช้ `wm size` / `wm density` กับเครื่องจริง เพื่อจำลองจอ 16:9, 20:9, 21:9, มือถือแนวนอน, แท็บเล็ต 4:3, 16:10 และ 5:3 ถ้าใช้ emulator ให้เปิด**ทีละตัว** ด้วย `-gpu swiftshader_indirect`
 
+คู่มือใช้งานทั้งหมด (ฟังก์ชัน วิธีใช้ และทุกหน้า): [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
+
 ดูคำอธิบายโค้ดทั้งหมดได้ใน [docs/CODE.md](docs/CODE.md)
