@@ -41,7 +41,7 @@ static const char *FW_VERSION = "1.0.0";
 #define PIN_SCL 9
 #define PIN_DHT 4
 #define PIN_BOOT 0  // BOOT button, read after start-up only
-#define PIN_LIGHT 1   // light sensor OUT/AO (ADC1)
+#define PIN_LIGHT 7   // light sensor OUT/AO (ADC1_CH6, same header as the other sensors)
 #define PIN_TOF_XSHUT 15  // optional
 #ifndef PIN_RGB_LED
 #define PIN_RGB_LED 48
