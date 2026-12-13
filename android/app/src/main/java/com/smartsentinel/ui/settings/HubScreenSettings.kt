@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FrontHand
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sensors
@@ -72,16 +73,20 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        Toggle(0, 6, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        Toggle(0, 7, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        Item(1, 6, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        Item(1, 7, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        Item(2, 6, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        Item(2, 7, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        Toggle(3, 6, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
-        Item(4, 6, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        Item(3, 7, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
+            if (!d.tof) stringResource(R.string.screen_wake_no_tof)
+            else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
+            else stringResource(R.string.screen_hand_desc, d.handOffSeconds), enabled = d.tof) { editing = "hand" }
+        Toggle(4, 7, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        Item(5, 7, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        Item(5, 6, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        Item(6, 7, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
     }
 
     SectionHeader(stringResource(R.string.section_aod))
@@ -141,6 +146,8 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
     when (editing) {
         "sleep" -> NumberDialog(stringResource(R.string.screen_sleep), stringResource(R.string.screen_sleep_hint), d.sleepSeconds, 0..3600,
             stringResource(R.string.unit_s), { editing = null }) { vm.display("sleepSeconds" to it); editing = null }
+        "hand" -> NumberDialog(stringResource(R.string.screen_hand), stringResource(R.string.screen_hand_hint), d.handOffSeconds, 0..30,
+            stringResource(R.string.unit_s), { editing = null }) { vm.display("handOffSeconds" to it); editing = null }
         "wake" -> NumberDialog(stringResource(R.string.screen_wake), stringResource(R.string.screen_wake_hint), d.wakeMm / 10, 2..100,
             stringResource(R.string.unit_cm), { editing = null }) { vm.display("wakeMm" to it * 10); editing = null }
         "aodSeconds" -> NumberDialog(stringResource(R.string.aod_off_after), stringResource(R.string.aod_off_after_hint), d.aodSeconds, 0..3600,

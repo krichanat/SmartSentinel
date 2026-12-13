@@ -215,5 +215,9 @@
     <string name="aod_to">AOD ถึง</string>
     <string name="aod_hours_hint">นอกช่วงเวลานี้หน้าจอจะดับสนิทแทน แต่แตะ 2 ครั้งยังเข้า AOD ได้</string>
     <string name="next">ถัดไป</string>
+    <string name="screen_hand">ชูมือค้างเพื่อปิดจอ</string>
+    <string name="screen_hand_desc">ชูมือหน้าเซ็นเซอร์ระยะ %1$d วินาที</string>
+    <string name="screen_hand_off">ปิดอยู่</string>
+    <string name="screen_hand_hint">จำนวนวินาทีที่ต้องชูมือค้างไว้หน้าเซ็นเซอร์ระยะเพื่อปิดจอ ใส่ 0 = ไม่ใช้</string>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>

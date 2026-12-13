@@ -216,5 +216,9 @@
     <string name="aod_to">AOD until</string>
     <string name="aod_hours_hint">Outside these hours the screen turns fully off instead. A double tap still shows AOD.</string>
     <string name="next">Next</string>
+    <string name="screen_hand">Hold a hand to turn off</string>
+    <string name="screen_hand_desc">Hand in front of the distance sensor for %1$d s</string>
+    <string name="screen_hand_off">Off</string>
+    <string name="screen_hand_hint">Seconds a hand must stay in front of the distance sensor to turn the screen off. 0 turns this off.</string>
     <string name="err_generic">Pairing failed. Try again.</string>
 </resources>

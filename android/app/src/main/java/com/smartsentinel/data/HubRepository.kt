@@ -235,6 +235,7 @@ class HubRepository(
             on = bool("screen") ?: if (bool("next") == true) true else d.on,
             sleepSeconds = int("sleepSeconds") ?: d.sleepSeconds,
             wakeMm = int("wakeMm") ?: d.wakeMm,
+            handOffSeconds = int("handOffSeconds") ?: d.handOffSeconds,
             autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
             brightness = int("brightness") ?: d.brightness,
             cal = cal,

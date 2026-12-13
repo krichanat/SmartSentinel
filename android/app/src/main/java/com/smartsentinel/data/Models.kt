@@ -31,6 +31,8 @@ data class Display(
     val on: Boolean = true,
     val sleepSeconds: Int = 60,
     val wakeMm: Int = 100,
+    /** A hand held in front of the distance sensor this long turns the screen off; 0 = never. */
+    val handOffSeconds: Int = 2,
     val autoBrightness: Boolean = true,
     val brightness: Int = 200,
     val current: Int = 200,

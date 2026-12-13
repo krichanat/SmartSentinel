@@ -243,6 +243,7 @@ static bool screenOn = true;
 static uint32_t screenWakeAt = 0;
 static uint16_t sleepSeconds = 60; // 0 = never sleeps
 static uint16_t wakeMm = 100;      // ToF closer than this (10 cm) wakes the screen
+static uint8_t handOffSeconds = 2; // a hand held that close this long turns the screen off (0 = never)
 static bool autoBright = true;
 static uint8_t manualBright = 200; // 1..255, used when auto is off or not calibrated
 static uint8_t curBright = 0;
@@ -330,6 +331,7 @@ static const MenuItem MENU[] = {
   {"AOD", K_BOOL, 0, 1, ""},
   {"AOD off", K_NUM, 0, 3600, "s"},
   {"Alert light", K_BOOL, 0, 1, ""},
+  {"Hand off", K_NUM, 0, 30, "s"},
   {"Back", K_EXIT, 0, 0, ""},
 };
 static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
@@ -345,6 +347,7 @@ static int menuGet(int i) {
     case 6: return aodEnabled;
     case 7: return aodSeconds;
     case 8: return thr.light;
+    case 9: return handOffSeconds;
   }
   return 0;
 }
@@ -361,6 +364,7 @@ static void menuSet(int i, int v) {
     case 6: aodEnabled = v; break;
     case 7: aodSeconds = v; break;
     case 8: thr.light = v; break;
+    case 9: handOffSeconds = v; break;
   }
 }
 
@@ -375,6 +379,7 @@ static void menuSave(int i) {
     case 6: prefs.putBool("aod", aodEnabled); break;
     case 7: prefs.putUShort("aod_s", aodSeconds); break;
     case 8: prefs.putBool("t_light", thr.light); break;
+    case 9: prefs.putUChar("hand_s", handOffSeconds); break;
   }
 }
 
@@ -384,6 +389,7 @@ static void menuValueText(int i, char *out, size_t n) {
   else if (v == 0 && i == 2) snprintf(out, n, "never");
   else if (v == 0 && i == 3) snprintf(out, n, "BOOT");
   else if (v == 0 && i == 7) snprintf(out, n, "stays");
+  else if (v == 0 && i == 9) snprintf(out, n, "off");
   else snprintf(out, n, "%d%s", v, MENU[i].unit);
 }
 
@@ -1152,7 +1158,7 @@ static void fillState(JsonDocument &d) {
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
-  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm;
+  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds;
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
   disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
   disp["aodFrom"] = aodFrom; disp["aodTo"] = aodTo; disp["aodSeconds"] = aodSeconds;
@@ -1456,7 +1462,8 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 
 // POST /api/display: any of
 //   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
-//   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance), screen: true/false,
+//   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance),
+//   handOffSeconds 0..30 (hand held in front of the ToF turns the screen off, 0 = never), screen: true/false,
 //   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
 //   calAdd 1..255 (point at the current light level), calDelete index, calClear: true,
 //   aodFrom/aodTo (minutes of the day, equal = all day), aodSeconds (AOD off after, 0 = stays),
@@ -1475,6 +1482,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
+    if (!in["handOffSeconds"].isNull()) { handOffSeconds = constrain(in["handOffSeconds"].as<int>(), 0, 30); prefs.putUChar("hand_s", handOffSeconds); }
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
     if (!in["brightness"].isNull()) { manualBright = constrain(in["brightness"].as<int>(), 1, 255); prefs.putUChar("man_b", manualBright); }
@@ -1684,6 +1692,7 @@ void setup() {
   pageSeconds = prefs.getUShort("page_s", pageSeconds);
   sleepSeconds = prefs.getUShort("sleep_s", sleepSeconds);
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
+  handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   autoBright = prefs.getBool("auto_b", autoBright);
   manualBright = prefs.getUChar("man_b", manualBright);
   tapEnabled = prefs.getBool("tap", tapEnabled);
@@ -1817,7 +1826,8 @@ void loop() {
     }
   }
 
-  // ToF: two readings in a row closer than wakeMm wake the screen (one stray reading does not).
+  // ToF: two readings in a row closer than wakeMm wake the screen (one stray reading does not);
+// a hand held there for handOffSeconds turns it off.
   static uint32_t lastTof = 0;
   static uint8_t nearCount = 0;
   if (tofOk && !morphDir && now - lastTof > 30) {
@@ -1827,8 +1837,22 @@ void loop() {
       int mm = tofDev.readRangeContinuousMillimeters();
       bool valid = !tofDev.timeoutOccurred() && ((tofDev.readReg(0x14) >> 3) & 0x0F) == 11 && mm < 8000;
       tofMm = valid ? mm : -1;
-      nearCount = valid && mm < wakeMm ? min(nearCount + 1, 10) : 0;
-      if (nearCount >= 2) wakeScreen();
+      bool near = valid && mm < wakeMm;
+      nearCount = near ? min(nearCount + 1, 10) : 0;
+      // A hand that stays near (gaps under 0.3 s allowed) for handOffSeconds turns a screen that was
+      // already on when it arrived off; it must then go away before the sensor can wake the screen again.
+      static uint32_t nearSince = 0, lastNear = 0;
+      static bool handStartedOn = false, handLatch = false;
+      if (near) {
+        if (now - lastNear > 300) { nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
+        lastNear = now;
+      }
+      if (handLatch) { if (now - lastNear > 600) handLatch = false; }
+      else if (near && handOffSeconds && handStartedOn && now - nearSince >= handOffSeconds * 1000UL) {
+        handLatch = true;
+        Serial.println("[tof] hand held: screen off");
+        goAod();
+      } else if (nearCount >= 2) wakeScreen();
     }
   }
 
