@@ -42,6 +42,9 @@ import com.smartsentinel.data.Route
  * subtitle, optional back button, snackbar host and window insets. The bottom inset is left to the
  * navigation bar; a navigation rail consumes the start inset before this runs.
  */
+/** One snackbar host for the whole app, so failed actions can be reported from any screen. */
+val LocalSnackbar = androidx.compose.runtime.staticCompositionLocalOf<SnackbarHostState?> { null }
+
 @Composable
 fun AppScaffold(
     title: String,
@@ -49,7 +52,7 @@ fun AppScaffold(
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
-    snackbar: SnackbarHostState? = null,
+    snackbar: SnackbarHostState? = LocalSnackbar.current,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()

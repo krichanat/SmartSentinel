@@ -1,0 +1,106 @@
+# Smart Sentinel
+
+ระบบเฝ้าบ้านที่มี 2 บอร์ด:
+- **ESP32-S3 (ตัวหลัก, hub)**: รันเซิร์ฟเวอร์ตลอดเวลา อ่าน DHT11 แสดงผลบนจอ OLED 1.3" คุมไฟ/เอาต์พุต และส่งต่อภาพกล้อง
+- **ESP32-CAM (OV3660)**: ส่งภาพให้ตัวหลักเท่านั้น
+
+แอป Android (Material 3 Expressive, ไทย/อังกฤษ, minSdk 33) ใช้ดู สั่งงาน และรับแจ้งเตือนได้ทั้งในบ้านและนอกบ้าน
+
+```
+ โทรศัพท์ ──(นอกบ้าน: HTTPS พอร์ต 8443)──► router ──(port forward)──► ESP32-S3 :443
+ โทรศัพท์ ──(ในบ้าน: HTTP :80 / mDNS sentinel.local)──────────────────► ESP32-S3 :80
+                                       ESP32-S3 AP "SmartSentinel-XXXX" 192.168.4.1
+                                                 │  (Wi-Fi ของตัวหลักเอง)
+                                       ESP32-CAM 192.168.4.2 :80 (ใช้ X-Sentinel-Key)
+```
+
+---
+
+## 1. ต่อสาย (ESP32-S3 DevKit)
+
+| อุปกรณ์ | ขา | ต่อกับ S3 |
+|---|---|---|
+| OLED 1.3" SH1106 (I²C, 0x3C) | VCC / GND / SDA / SCL | 3V3 / GND / **GPIO8** / **GPIO9** |
+| DHT11 (โมดูล 3 ขา) | + / − / DATA | 3V3 / GND / **GPIO4** |
+| เอาต์พุต 1 (รีเลย์/LED) | IN | **GPIO5** |
+| เอาต์พุต 2 | IN | **GPIO6** |
+| ไฟ RGB บนบอร์ด | | GPIO48 (มีบนบอร์ดอยู่แล้ว) |
+| ปุ่ม BOOT | | GPIO0 (กดค้าง 1 วิ = แสดงรหัสจับคู่) |
+
+ESP32-CAM ไม่ต้องต่อสายกับ S3 แค่ใช้ไฟ 5V ที่จ่ายได้อย่างน้อย 1A (ถ้าไฟไม่พอ กล้องจะรีบูตเอง)
+
+## 2. แฟลชเฟิร์มแวร์
+
+ทำครั้งแรกครั้งเดียว: สร้างรหัสผ่าน AP, คีย์กล้อง และใบรับรอง HTTPS (เก็บใน `firmware/*/secrets.h` ซึ่งไม่เข้า git)
+
+```bash
+tools/gen-secrets.sh
+```
+
+ไลบรารีที่ใช้: esp32 core 4.x, U8g2, DHT sensor library (Adafruit), ArduinoJson 7
+
+```bash
+A=~/.local/opt/arduino-cli/arduino-cli
+$A compile -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" --output-dir firmware/sentinel-hub/build firmware/sentinel-hub
+$A upload  -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" -p /dev/ttyACM0 --input-dir firmware/sentinel-hub/build firmware/sentinel-hub
+```
+
+```bash
+$A compile -b esp32:esp32:esp32cam --output-dir firmware/sentinel-cam/build firmware/sentinel-cam
+$A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
+```
+
+คำสั่งใน Serial Monitor ของตัวหลัก (115200): `status`, `i2c`, `camtest`, `pair`, `wifi <ssid> <password>`, `forget`, `out <id> <0|1>`, `reboot`
+
+## 3. ตั้ง Wi-Fi บ้านให้ตัวหลัก
+
+เลือกทางใดทางหนึ่ง:
+1. ให้โทรศัพท์ต่อ Wi-Fi ของตัวหลัก (ชื่อ SSID และรหัสผ่านขึ้นบนจอ OLED ตอนยังไม่ได้ตั้งค่า) แล้วเปิด `http://192.168.4.1` เลือก Wi-Fi บ้าน ใส่รหัส แล้วกดบันทึก
+2. หรือพิมพ์ใน Serial Monitor: `wifi ชื่อWiFi รหัสผ่าน`
+
+ตัวหลักเปิด AP ของตัวเองไว้ตลอด เพราะกล้องต้องใช้ ถ้าเน็ตหรือ router ล่ม แอปยังต่อผ่าน AP นี้ได้
+
+## 4. จับคู่แอปกับตัวหลัก
+
+1. โทรศัพท์ต้องอยู่ในเครือข่ายบ้านเดียวกับตัวหลัก หรือต่อ Wi-Fi ของตัวหลักโดยตรง (การจับคู่จากนอกบ้านจะถูกปฏิเสธ)
+2. กดปุ่ม BOOT บนตัวหลักค้าง 1 วินาที จอจะขึ้นรหัส 6 หลัก (ใช้ได้ 2 นาที)
+3. ในแอปกด **จับคู่ตัวหลัก** แล้วใส่รหัส
+4. แอปจะได้ token และจำลายนิ้วมือ (SHA-256) ของใบรับรอง HTTPS ไว้ ใช้ตรวจตอนต่อจากนอกบ้าน
+
+## 5. เข้าจากนอกบ้าน (port forward) — ตั้งที่ router เอง
+
+ชื่อเมนูในแต่ละยี่ห้ออาจต่างกันเล็กน้อย:
+
+1. **จองไอพีให้ตัวหลัก**: เมนู *DHCP / Static IP* เลือกอุปกรณ์ `sentinel` (ดู MAC จากคำสั่ง `status` หรือหน้า ตั้งค่า → ตัวหลัก ในแอป) แล้วล็อกไอพีไว้ เช่น 192.168.1.50
+2. **Port forwarding / Virtual server**: พอร์ตภายนอก `8443` (TCP) ไปที่ไอพีนั้น พอร์ตภายใน `443`
+   - **ห้าม forward พอร์ต 80** เพราะเป็น HTTP ที่ไม่เข้ารหัส ใช้ได้แค่ในบ้าน
+3. **DDNS**: ถ้าไอพีบ้านเปลี่ยนบ่อย ให้สมัคร DDNS (เช่น No-IP, DuckDNS หรือ DDNS ที่ router มีให้) จะได้ชื่อเช่น `myhome.ddns.net`
+4. **เช็ค CGNAT**: เทียบ WAN IP ในหน้า router กับไอพีที่เว็บ "what is my ip" บอก ถ้าไม่ตรง หรือ WAN IP ขึ้นต้นด้วย `100.64`–`100.127` แปลว่าเป็น CGNAT ซึ่ง port forward จะใช้ไม่ได้ ต้องโทรขอ public IP จากผู้ให้บริการเน็ต
+5. ในแอป ไปที่ **ตั้งค่า → ที่อยู่นอกบ้าน** ใส่ `myhome.ddns.net:8443`
+
+แอปจะลองต่อตามลำดับ: ที่อยู่ในบ้าน → mDNS → Wi-Fi ของตัวหลัก → ที่อยู่นอกบ้าน (HTTPS)
+
+ระบบป้องกันฝั่งตัวหลัก:
+- ใช้ token ยาว
+- ถ้าใส่ token ผิดเกิน 20 ครั้งใน 1 นาที จะล็อก 60 วินาที และแจ้งเตือน "บล็อกการล็อกอินผิดซ้ำๆ" มาที่แอป
+- จับคู่ได้เฉพาะจาก LAN
+- ใช้ HTTPS ที่แอป pin ใบรับรองไว้
+
+## 6. Google Home
+
+แอปคุยกับ Google Home ผ่าน **Google Home APIs for Android** แล้วส่งรายชื่อและสถานะอุปกรณ์ไปแสดงบนจอ OLED (`POST /api/ghome`)
+
+ตอนนี้โค้ดมีอินเทอร์เฟซ `GoogleHomeBridge` พร้อมโหมดตัวอย่าง (`DemoHomeBridge`) ส่วนตัวเชื่อมจริงต้องใช้ SDK ที่โหลดได้หลังลงทะเบียนเท่านั้น:
+
+1. เข้า <https://developers.home.google.com/apis/android> แล้วล็อกอินบัญชี Google ที่ใช้กับ Google Home
+2. ใน Google Cloud Console สร้าง project และ OAuth client แบบ Android โดยใส่ package `com.smartsentinel` กับ SHA-1 ของ keystore
+   - ดู SHA-1 ได้จากคำสั่ง `./gradlew signingReport`
+3. ใส่บัญชีตัวเองเป็น test user ในหน้า OAuth consent
+4. ดาวน์โหลดไฟล์ SDK (`.aar`) แล้ววางใน `android/app/libs/` และเพิ่ม `implementation(files("libs/..."))`
+5. เขียนคลาสใหม่ที่ implement `GoogleHomeBridge` (มีแค่ `status`, `devices` และ `setOn`) แล้วเปลี่ยน `realHome` ใน `HubRepository` จาก `UnavailableHomeBridge()` เป็นคลาสนั้น
+
+## 7. ทดสอบหน้าจอ
+
+สคริปต์ทดสอบใช้ `wm size` / `wm density` กับเครื่องจริง เพื่อจำลองจอ 16:9, 20:9, 21:9, มือถือแนวนอน, แท็บเล็ต 4:3, 16:10 และ 5:3 ถ้าใช้ emulator ให้เปิด**ทีละตัว** ด้วย `-gpu swiftshader_indirect`
+
+ดูคำอธิบายโค้ดทั้งหมดได้ใน [docs/CODE.md](docs/CODE.md)

@@ -1,0 +1,145 @@
+# อธิบายโค้ด Smart Sentinel
+
+แบ่งเป็น 3 ส่วน: เฟิร์มแวร์ตัวหลัก (ESP32-S3), เฟิร์มแวร์กล้อง (ESP32-CAM) และแอป Android
+
+---
+
+## 1. ตัวหลัก — `firmware/sentinel-hub/sentinel-hub.ino`
+
+### โครงสร้างโดยรวม
+งานแบ่งเป็น 2 ฝั่ง:
+- **`loop()` บน core 1** ทำงานเป็นจังหวะ:
+  - อ่านเซ็นเซอร์ทุก 2 วิ
+  - เช็คกล้องทุก 5 วิ
+  - วาดจอทุก 250 ms
+  - ตรวจปุ่ม BOOT, ไฟแจ้งเตือน และคำสั่งจาก Serial
+- **เว็บเซิร์ฟเวอร์ 2 ตัว** (`esp_http_server`) ทำงานใน task ของตัวเอง:
+  - HTTP พอร์ต 80 ใช้ในบ้าน
+  - HTTPS พอร์ต 443 ใช้ผ่าน port forward
+
+ตัวแปรที่ทั้ง loop และเว็บเซิร์ฟเวอร์ใช้ร่วมกัน (อุณหภูมิ, เอาต์พุต, alert) ถูกป้องกันด้วย `Guard` ซึ่งเป็น mutex แบบล็อกตอนสร้างและปลดตอนออกจากบล็อก (RAII) จึงไม่มีจังหวะที่สองฝั่งอ่านเขียนชนกัน
+
+### การเก็บค่า (`Preferences` = NVS)
+- `saveOutputs()`, `saveThresholds()`, `saveTokens()`, `saveWifi()` เขียนค่าลง flash
+- ไฟดับแล้วเปิดใหม่ เอาต์พุตกลับมาอยู่สถานะเดิม ค่าเกณฑ์แจ้งเตือนกับโทรศัพท์ที่จับคู่ไว้ยังอยู่
+
+### เซ็นเซอร์และการแจ้งเตือน
+- **`readSensor()`**
+  - อ่าน DHT11
+  - ถ้าอ่านพลาด 5 ครั้งติด จะยก alert `sensor_fault`
+  - เทียบกับเกณฑ์แบบมี **hysteresis** 1 °C / 2 %: alert ขึ้นเมื่อเกินเกณฑ์ แต่จะหายก็ต่อเมื่อค่ากลับเข้ามาเลยเกณฑ์อีกนิด ค่าที่แกว่งอยู่ตรงขอบจึงไม่สร้าง event รัวๆ
+- **`updateAlert(bit, cond, ...)`**
+  - เก็บ alert ทั้งหมดใน `activeAlerts` (1 บิตต่อ 1 ประเภท)
+  - เรียก `addEvent()` เฉพาะตอนสถานะ **เปลี่ยน** เท่านั้น
+- **`addEvent()`**
+  - เก็บลง ring buffer 32 ช่อง แต่ละช่องมี id ที่เพิ่มขึ้นเรื่อยๆ
+  - แอปขอเฉพาะ event ใหม่ด้วย `/api/events?since=<id>`
+
+### ลิงก์กล้อง (fan-out)
+มือถือไม่ได้ต่อกล้องตรง ตัวหลักเป็นคนกลาง:
+- **`camRequest()` / `camGet()`**: ต่อ HTTP ไปที่ `192.168.4.2` พร้อมส่ง header `X-Sentinel-Key` ที่มีเฉพาะสองบอร์ดนี้รู้
+- **`loop()`**: เรียก `/status` ทุก 5 วิ ถ้าไม่ตอบจะยก alert `camera_offline`
+  - จะยกก็ต่อเมื่อเคยเห็นกล้องมาแล้วอย่างน้อยครั้งเดียว ถ้าไม่มีกล้องตั้งแต่แรกก็ไม่เตือน
+- **`upstreamLoop()`**
+  - task ที่เปิด `/stream` ของกล้องแค่ **สายเดียว**
+  - อ่าน MJPEG ทีละเฟรมตาม `Content-Length`
+  - เขียนลง **บัฟเฟอร์ 2 ช่องใน PSRAM**: เขียนช่องที่ไม่ใช่ `published` เสร็จแล้วค่อยสลับ `published` และเพิ่ม `frameSeq`
+  - ถ้าทั้งสองช่องมีคนกำลังอ่านอยู่ จะทิ้งเฟรมนั้น กล้องจึงไม่ต้องรอใคร
+  - ไม่มีคนดูเหลือแล้ว (`subscribers == 0`) task จะปิดตัวเอง
+- **`streamHandler()` + `streamClientTask()`**
+  - ทุกคนที่ดูได้ task ของตัวเอง ใช้ `httpd_req_async_handler_begin` เพื่อไม่ให้บล็อกเว็บเซิร์ฟเวอร์
+  - เมื่อ `frameSeq` เปลี่ยน จะส่งเฟรมล่าสุดออกไป
+  - ดูพร้อมกันได้สูงสุด 3 คน
+- **คำสั่ง `camtest`**: ดึงภาพ 5 วิผ่านทางเดียวกับที่มือถือใช้ แล้วบอก fps (วัดได้ประมาณ 20 fps ที่ VGA)
+
+### ความปลอดภัย
+- **การจับคู่**
+  - กด BOOT ค้าง 1 วิ จะได้รหัส 6 หลักจาก `esp_random()` ใช้ได้ 2 นาที
+  - `/api/pair` ตรวจรหัส แล้วออก token สุ่ม 32 ตัว (เก็บได้ 4 เครื่อง)
+- **`fromLan()`**: ดูไอพีต้นทาง (`peerIp()`) ว่าเป็นเครือข่ายภายใน (10/8, 172.16/12, 192.168/16) ถ้ามาจากอินเทอร์เน็ตจะได้ `pair_at_home` จึงจับคู่จากนอกบ้านไม่ได้
+- **`authorized()`**
+  - ตรวจ header `Authorization: Bearer <token>`
+  - ผิดเกิน 20 ครั้งใน 1 นาที จะล็อกทุกคำขอ 60 วิ (ตอบ 429) และสร้าง event `auth_lock`
+- **HTTPS**
+  - `httpd_ssl_start()` ใช้ใบรับรอง EC P-256 ที่ `tools/gen-secrets.sh` สร้างไว้
+  - ค่า SHA-256 ของใบรับรองส่งไปใน `/api/info` และตอนจับคู่ (`"tls"`) ให้แอป pin ไว้
+  - หน้า setup Wi-Fi อยู่บน HTTP และใช้ได้เฉพาะคนที่ต่อ AP ของตัวหลัก (`fromAp()`)
+
+### จอ OLED (`drawOled()`)
+- วนหน้าอัตโนมัติ: อุณหภูมิ/ความชื้น → อุปกรณ์ → เครือข่าย → Google Home
+- หน้าที่สำคัญกว่าจะแทรกขึ้นมาก่อน:
+  - รหัสจับคู่ ตอนกำลังจับคู่
+  - ชื่อและรหัส Wi-Fi สำหรับตั้งค่า ตอนยังไม่ได้ตั้ง Wi-Fi บ้าน
+  - หน้า alert แบบกะพริบ ตอนมี alert
+- ไฟ RGB บนบอร์ดกะพริบแดงตอนมี alert (ถ้าผู้ใช้ไม่ได้เปิดไฟเองอยู่)
+
+### เครือข่าย
+- `WIFI_AP_STA`: เปิด AP ของตัวเอง (192.168.4.1) และต่อ Wi-Fi บ้านไปพร้อมกัน
+- mDNS ชื่อ `sentinel.local` และประกาศ service `_sentinel._tcp` ให้แอปค้นหาเจอเอง
+- ถ้า Wi-Fi บ้านหลุด จะลอง reconnect ทุก 30 วิ
+
+---
+
+## 2. กล้อง — `firmware/sentinel-cam/sentinel-cam.ino`
+
+- **`startCamera()`**: ตั้งค่า OV3660 ขาตาม AI-Thinker, ใช้ PSRAM 2 เฟรม, `CAMERA_GRAB_LATEST` (ให้ได้ภาพล่าสุดเสมอ), VGA คุณภาพ 12, กลับภาพแนวตั้ง
+- **`findHub()` / `connectHub()`**
+  - สแกนหา SSID `SmartSentinel-*` ที่สัญญาณแรงสุด แล้วต่อด้วยไอพีคงที่ 192.168.4.2
+  - หลุดนานเกิน 15 วิ จะสแกนใหม่
+- **เว็บเซิร์ฟเวอร์**: `/status`, `/capture`, `/stream` และ `/control?res=&quality=&vflip=&hmirror=&light=`
+  - ทุก endpoint ต้องมี `X-Sentinel-Key` ถูกต้อง (`authorized()`) คนอื่นที่แอบต่อ AP มาจึงดูภาพไม่ได้
+
+---
+
+## 3. แอป Android — `android/app/src/main/java/com/smartsentinel/`
+
+### ชั้นข้อมูล (`data/`)
+- **`Models.kt`**
+  - data class ที่ตรงกับ JSON ของตัวหลัก: `HubState`, `HubInfo`, `PairResponse`, `HubEvent` ฯลฯ
+  - `Link`: สถานะการเชื่อมต่อ (NotPaired, Connecting, Online, Offline, Unauthorized, Demo)
+  - `Route`: ต่อผ่านทางไหน (บ้าน / Wi-Fi ตัวหลัก / นอกบ้าน)
+- **`SentinelApi.kt`**
+  - ไคลเอนต์ HTTP เบาๆ ด้วย `HttpURLConnection` ไม่ใช้ไลบรารีเพิ่ม
+  - `stream()` แยก MJPEG ออกเป็นเฟรม `Bitmap` ใน `Flow`
+  - **pin ใบรับรอง**: ถ้าเป็น `https` จะใช้ `pinnedFactory(pin)` เป็น `X509TrustManager` ที่คำนวณ SHA-256 ของใบรับรองจากเซิร์ฟเวอร์ แล้วเทียบกับค่าที่จำไว้ตอนจับคู่ ถ้าไม่ตรงจะตัดการเชื่อมต่อทันที **ก่อน** ส่ง token
+  - hostname verifier ยอมทุกชื่อ เพราะชื่อเปลี่ยนได้ (DDNS/IP) ตัวยืนยันจริงคือลายนิ้วมือ
+- **`SettingsStore.kt`**: DataStore เก็บที่อยู่ในบ้าน, ที่อยู่นอกบ้าน, token, MAC, `tlsPin` และสวิตช์ต่างๆ
+- **`HubDiscovery.kt`**: ใช้ `NsdManager` หา `_sentinel._tcp`
+  - API 34 ขึ้นไปใช้ `registerServiceInfoCallback`
+  - API 33 ใช้ `resolveService` (เพราะ minSdk 33)
+- **`HubRepository.kt`** เป็นหัวใจของแอป:
+  - `findRoute()` ลองต่อทีละทาง: ที่อยู่ในบ้าน → mDNS → 192.168.4.1 → `https://ที่อยู่นอกบ้าน`
+    - ทุกทางต้องเจอ MAC ตรงกับที่จับคู่ไว้ จึงไม่ต่อผิดเครื่อง
+  - `poll` ทุก 2 วิตอนเปิดแอปอยู่ และทุก 5 วิตอนอยู่เบื้องหลัง
+  - `syncEvents()` ดึง event ใหม่แล้วส่งเป็นแจ้งเตือน
+  - `pushHome()` ส่งสถานะ Google Home ไปให้จอ OLED (ส่งเฉพาะตอนมีการเปลี่ยนแปลง หรือทุก 60 วิ)
+  - คำสั่ง (`setOutput`, `setThresholds`, `cameraControl`) คืนค่า `null` ถ้าสำเร็จ ถ้าไม่สำเร็จจะคืน error key ไปแสดงใน snackbar
+  - โหมดตัวอย่าง (demo) สร้างข้อมูลปลอมให้ลองแอปได้โดยไม่ต้องมีบอร์ด
+
+### Google Home (`ghome/GoogleHomeBridge.kt`)
+- อินเทอร์เฟซ `status` / `devices` / `setOn`
+- ตอนนี้มี `UnavailableHomeBridge` (ยังไม่ได้ตั้ง SDK) กับ `DemoHomeBridge`
+- พอได้ SDK มาแล้วก็แค่เพิ่มคลาสจริงอีกตัว (ขั้นตอนอยู่ใน README ข้อ 6)
+
+### แจ้งเตือนและเบื้องหลัง
+- **`notify/AlertNotifier.kt`**: ช่องแจ้งเตือน "alerts" (สำคัญ) กับ "monitor" (เงียบ สำหรับ service)
+- **`service/MonitorService.kt`**: foreground service ประเภท `connectedDevice` ทำงานต่อหลังปิดแอป ถ้าเปิด "เฝ้าดูเบื้องหลัง" ไว้
+
+### หน้าจอ (`ui/`) — Material 3 Expressive ทั้งหมด
+- **`theme/Theme.kt`**: `MaterialExpressiveTheme` + dynamic color + `MotionScheme.expressive()` อนิเมชันทั้งหมดมาจาก motion scheme ของ M3 ไม่ได้เขียนเอง
+- **`AppNav.kt`**: เลือกแถบนำทางตาม window size class
+  - จอกว้างน้อยกว่า 600dp: `ShortNavigationBar` ด้านล่าง
+  - กว้างแต่เตี้ยกว่า 480dp (มือถือแนวนอน): `ShortNavigationBar` แบบไอคอนอยู่ข้างชื่อ
+  - กว้างและสูงพอ (แท็บเล็ต): `WideNavigationRail` ทางซ้าย
+  - มี `SnackbarHostState` ตัวเดียวทั้งแอป (`LocalSnackbar`) แสดง error จากคำสั่ง
+- **`components/Common.kt`**: `AppScaffold` (มี `LargeFlexibleTopAppBar` ที่ยุบตอนเลื่อน), `LinkChip`, `SectionHeader`
+- **`home/HomeScreen.kt`**: การ์ดในกริดแบบปรับตามความกว้าง (คอลัมน์ละ 320dp) มีสถานะ, อุณหภูมิ, ภาพกล้อง (snapshot ทุก 5 วิ), อุปกรณ์ และ Google Home
+- **`camera/CameraScreen.kt`**:
+  - `SupportingPaneScaffold`: แท็บเล็ตเห็นตั้งค่าข้างภาพ มือถือเห็นตั้งค่าใต้ภาพ
+  - `HorizontalFloatingToolbar` สำหรับถ่ายรูป เปิดไฟ กลับภาพ
+  - `ToggleButton` แบบ connected สำหรับเลือกความละเอียด
+- **`devices/`**: `SegmentedListItem` + สวิตช์ และตัวเลือกสีไฟ RGB ด้วย `FilledIconToggleButton`
+- **`alerts/AlertsScreen.kt`**: `RangeSlider` ตั้งช่วงอุณหภูมิ/ความชื้น และประวัติ event
+- **`settings/`**: จับคู่, ที่อยู่ในบ้าน/นอกบ้าน, แจ้งเตือน, ภาษา (`LocaleManager` ของ API 33) และหน้า `PairScreen`
+- **`Labels.kt`**: แปลง event type เป็นข้อความไทย/อังกฤษ
+- ข้อความทั้งหมดอยู่ใน `res/values/strings.xml` (EN) และ `res/values-th/strings.xml` (TH)

@@ -149,5 +149,9 @@
     <string name="err_pair_at_home">จับคู่ได้เฉพาะในเครือข่ายบ้าน</string>
     <string name="ev_auth_lock">บล็อกการล็อกอินผิดซ้ำๆ</string>
     <string name="ev_body_auth_lock">มีคนส่งโทเคนผิดหลายครั้ง ตัวหลักเลยปฏิเสธคำขอทั้งหมด 1 นาที</string>
+    <string name="act_offline">ยังไม่ได้เชื่อมต่อกับตัวหลัก</string>
+    <string name="act_camera_offline">กล้องไม่ตอบสนอง</string>
+    <string name="act_locked">ล็อกอินผิดหลายครั้ง ลองใหม่ในอีก 1 นาที</string>
+    <string name="act_failed">ตัวหลักไม่รับคำสั่งนี้ ลองใหม่อีกครั้ง</string>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>

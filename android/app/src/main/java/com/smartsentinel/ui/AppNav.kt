@@ -103,6 +103,11 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
     val wide = sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
     val useRail = wide && sizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
     val state by vm.state.collectAsStateWithLifecycle()
+    val snackbar = androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(vm) {
+        vm.messages.collect { key -> snackbar.showSnackbar(context.getString(actionError(key))) }
+    }
     val alertCount = state?.alerts?.size ?: 0
 
     @Composable
@@ -122,6 +127,7 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
         }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(com.smartsentinel.ui.components.LocalSnackbar provides snackbar) {
     if (useRail) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Row(Modifier.fillMaxSize()) {
@@ -164,4 +170,14 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
             host(Modifier.padding(padding).consumeWindowInsets(padding))
         }
     }
+    }
+}
+
+/** Maps an error key from a failed action to a message for the snackbar. */
+private fun actionError(key: String): Int = when (key) {
+    "offline" -> R.string.act_offline
+    "camera_offline" -> R.string.act_camera_offline
+    "unauthorized", "http_401" -> R.string.link_unauthorized
+    "locked", "http_429" -> R.string.act_locked
+    else -> R.string.act_failed
 }
