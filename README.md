@@ -1,112 +1,155 @@
 # Smart Sentinel
 
-ระบบเฝ้าบ้านที่มี 2 บอร์ด:
-- **ESP32-S3 (ตัวหลัก, hub)**: รันเซิร์ฟเวอร์ตลอดเวลา อ่าน DHT11 แสดงผลบนจอ OLED 1.3" คุมไฟ/เอาต์พุต และส่งต่อภาพกล้อง
-- **ESP32-CAM (OV3660)**: ส่งภาพให้ตัวหลักเท่านั้น
+**English** · [ไทย](README.th.md)
 
-แอป Android (Material 3 Expressive, ไทย/อังกฤษ, minSdk 33) ใช้ดู สั่งงาน และรับแจ้งเตือนได้ทั้งในบ้านและนอกบ้าน
+A desk-side home monitor built from two ESP32 boards and an Android app.
+
+- **Hub (ESP32-S3).** Runs a web server all the time. It reads temperature, humidity, distance and ambient light, and drives a 1.3" OLED. It also raises alerts, fetches the weather and relays the camera stream.
+- **Camera (ESP32-CAM, OV3660).** Streams only to the hub, over the hub's own Wi-Fi.
+- **Android app.** Material 3 Expressive, Thai and English, minSdk 33, no ads, no tracking. Use it to watch, control and configure everything at home, offline through the hub's Wi-Fi, or remotely over pinned HTTPS.
 
 ```
- โทรศัพท์ ──(นอกบ้าน: HTTPS พอร์ต 8443)──► router ──(port forward)──► ESP32-S3 :443
- โทรศัพท์ ──(ในบ้าน: HTTP :80 / mDNS sentinel.local)──────────────────► ESP32-S3 :80
-                                       ESP32-S3 AP "SmartSentinel-XXXX" 192.168.4.1
-                                                 │  (Wi-Fi ของตัวหลักเอง)
-                                       ESP32-CAM 192.168.4.2 :80 (ใช้ X-Sentinel-Key)
+ phone ──(away: HTTPS, forwarded port e.g. 8443)──► router ──► hub :443
+ phone ──(home: HTTP :80 / mDNS sentinel.local)────────────────► hub :80
+                                hub access point "SmartSentinel-XXXX" 192.168.4.1
+                                          │  (the hub's own Wi-Fi)
+                                camera 192.168.4.2 :80 / stream :81 (X-Sentinel-Key)
 ```
 
----
+## Features
 
-## 1. ต่อสาย (ESP32-S3 DevKit)
+**Hub screen (128×64 OLED)**
+- **Pages:**
+  - Main: clock with optional seconds, room temperature, outdoor weather, humidity
+  - Weather: now, today's high and low, forecast for +3, +6, +9 and +12 hours
+  - Network
+  - Google Home devices
+- **Status screens:** alert summary, pairing code, setup instructions, OTA progress
+- **Always-on display:**
+  - pick which items it shows
+  - burn-in shift every minute
+  - active only between set hours
+  - optional timeout after which the screen goes fully dark
+- **Animations:**
+  - Fade in and out when the screen wakes or sleeps.
+  - Main page → AOD: the clock and readings shrink and glide into place while everything else dissolves (ordered dither) and the brightness falls. Waking plays it in reverse.
+  - Seconds toggle: the minutes slide aside and the seconds slide in.
+- **Auto brightness:** from the light sensor, calibrated from the app with up to 20 points and interpolated between them.
 
-| อุปกรณ์ | ขา | ต่อกับ S3 |
+**Touch-free controls**
+- **Light sensor as a button:**
+  - Cover it to tap, or hold your finger on it.
+  - Pages: 1 tap = next page, 2 taps = AOD, 3 taps = on-screen settings menu.
+  - Menu: 1 tap = next item, 2 taps = toggle or edit, hold = exit.
+  - Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = −5, 2 taps = save.
+- **Distance sensor (VL53L0X):** a hand closer than 10 cm wakes the screen. Holding it there for 2 s turns the screen off. Both values can be changed.
+- **BOOT button:** short press = next page, hold 1 s = show the pairing code.
+
+**Alerts**
+- Temperature and humidity ranges, a sensor fault, or the camera going offline.
+- The hub checks on its own, even with the phone off.
+- It blinks the RGB LED (optional), shows the alert on the screen and notifies the phone.
+
+**App:** five tabs.
+- **Home:** overview.
+- **Camera:** live view, snapshot, flip and mirror, resolution.
+- **Devices:** RGB LED colour, two GPIO outputs, camera light, Google Home.
+- **Alerts:** limits and history.
+- **Settings:** hub screen, weather location, AOD, brightness calibration, connection, notifications, language, and a demo mode that needs no hardware.
+
+**Weather.** [Open-Meteo](https://open-meteo.com/), with no API key needed.
+- The location comes automatically from the home's public IP via [ip-api.com](https://ip-api.com/), or you pick a place in the app.
+- The hub refreshes every 15 minutes in its own task.
+
+**Security**
+- Pairing works only from the LAN, using a 6-digit code shown on the hub screen.
+- Each phone gets a long random token.
+- Remote access uses HTTPS, and the app pins the certificate it saw when pairing.
+- After too many failed tokens the hub locks for 60 s and notifies the app.
+- OTA updates work on the LAN only and are password protected.
+
+Full user guide (Thai): [docs/USER-GUIDE.md](docs/USER-GUIDE.md) · Code walkthrough: [docs/CODE.md](docs/CODE.md)
+
+## Hardware and wiring (ESP32-S3 DevKit)
+
+| Part | Pins | ESP32-S3 |
 |---|---|---|
-| OLED 1.3" SH1106 (I²C, 0x3C) | VCC / GND / SDA / SCL | 3V3 / GND / **GPIO8** / **GPIO9** |
-| DHT11 (โมดูล 3 ขา) | + / − / DATA | 3V3 / GND / **GPIO4** |
-| เอาต์พุต 1 (รีเลย์/LED) | IN | **GPIO5** |
-| เอาต์พุต 2 | IN | **GPIO6** |
-| ToF VL53L0X (I²C, 0x29) | VIN / GND / SDA / SCL / XSHUT | 3V3 / GND / **GPIO8** / **GPIO9** / **GPIO15** (XSHUT ไม่บังคับ) |
-| เซ็นเซอร์แสง LDR | VCC / GND / OUT | **3V3** / GND / **GPIO7** |
-| ไฟ RGB บนบอร์ด | | GPIO48 (มีบนบอร์ดอยู่แล้ว) |
-| ปุ่ม BOOT | | GPIO0 (กดสั้น = เปลี่ยนหน้าจอ, กดค้าง 1 วิ = แสดงรหัสจับคู่) |
+| OLED 1.3" SH1106 (I²C 0x3C) | VCC / GND / SDA / SCL | 3V3 / GND / **GPIO8** / **GPIO9** |
+| DHT11 (3-pin module) | + / − / DATA | 3V3 / GND / **GPIO4** |
+| VL53L0X ToF (I²C 0x29) | VIN / GND / SDA / SCL / XSHUT | 3V3 / GND / **GPIO8** / **GPIO9** / **GPIO15** (XSHUT optional) |
+| Light sensor (LDR module, analog OUT) | VCC / GND / OUT | 3V3 / GND / **GPIO7** |
+| Output 1 / 2 (relay or LED) | IN | **GPIO5** / **GPIO6** |
+| On-board RGB LED | | GPIO48 |
+| BOOT button | | GPIO0 |
 
-ไดอะแกรม: [docs/wiring-desk.png](docs/wiring-desk.png)
+Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wires to the hub, just a 5 V supply rated for at least 1 A.
 
-ESP32-CAM ไม่ต้องต่อสายกับ S3 แค่ใช้ไฟ 5V ที่จ่ายได้อย่างน้อย 1A (ถ้าไฟไม่พอ กล้องจะรีบูตเอง)
+## Build and flash
 
-## 2. แฟลชเฟิร์มแวร์
+1. **Generate the secrets.** This creates the hub AP password, the camera key and the HTTPS certificate, written to `firmware/*/secrets.h`, which git ignores. Run it once per installation:
 
-ทำครั้งแรกครั้งเดียว: สร้างรหัสผ่าน AP, คีย์กล้อง และใบรับรอง HTTPS (เก็บใน `firmware/*/secrets.h` ซึ่งไม่เข้า git)
+   ```bash
+   tools/gen-secrets.sh
+   ```
 
-```bash
-tools/gen-secrets.sh
-```
+2. **Install the Arduino libraries:** esp32 core 4.x, U8g2, ArduinoJson 7, Pololu VL53L0X.
 
-ไลบรารีที่ใช้: esp32 core 4.x, U8g2, DHT sensor library (Adafruit), ArduinoJson 7
+3. **Compile and flash.**
 
-```bash
-A=~/.local/opt/arduino-cli/arduino-cli
-$A compile -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" --output-dir firmware/sentinel-hub/build firmware/sentinel-hub
-$A upload  -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" -p /dev/ttyACM0 --input-dir firmware/sentinel-hub/build firmware/sentinel-hub
-```
+   ```bash
+   A=arduino-cli
+   HUB="esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB"
+   $A compile -b "$HUB" --output-dir firmware/sentinel-hub/build firmware/sentinel-hub
+   $A upload  -b "$HUB" -p /dev/ttyACM0 --input-dir firmware/sentinel-hub/build firmware/sentinel-hub
+   # later updates over Wi-Fi (same LAN): -p <hub IP>, password = SENTINEL_CAM_KEY
 
-```bash
-$A compile -b esp32:esp32:esp32cam --output-dir firmware/sentinel-cam/build firmware/sentinel-cam
-$A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
-```
+   $A compile -b esp32:esp32:esp32cam --output-dir firmware/sentinel-cam/build firmware/sentinel-cam
+   $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
+   ```
 
-คำสั่งใน Serial Monitor ของตัวหลัก (115200): `status`, `i2c`, `camtest`, `pair`, `wifi <ssid> <password>`, `forget`, `out <id> <0|1>`, `reboot`
+4. **Build the Android app** (JDK 17 or later):
 
-## 3. ตั้ง Wi-Fi บ้านให้ตัวหลัก
+   ```bash
+   cd android && ./gradlew :app:assembleDebug
+   ```
 
-เลือกทางใดทางหนึ่ง:
-1. ให้โทรศัพท์ต่อ Wi-Fi ของตัวหลัก (ชื่อ SSID และรหัสผ่านขึ้นบนจอ OLED ตอนยังไม่ได้ตั้งค่า) แล้วเปิด `http://192.168.4.1` เลือก Wi-Fi บ้าน ใส่รหัส แล้วกดบันทึก
-2. หรือพิมพ์ใน Serial Monitor: `wifi ชื่อWiFi รหัสผ่าน`
+**Hub serial commands** (115200 baud):
 
-ตัวหลักเปิด AP ของตัวเองไว้ตลอด เพราะกล้องต้องใช้ ถ้าเน็ตหรือ router ล่ม แอปยังต่อผ่าน AP นี้ได้
+| Command | What it does |
+|---|---|
+| `status` | Print the hub status |
+| `i2c` | Scan the I²C bus |
+| `tof [s]` | Show live distance readings |
+| `dht` | Test the DHT11 |
+| `camtest` | Test the camera link |
+| `page` | Next page |
+| `pair` | Show the pairing code |
+| `wifi <ssid> <password>` | Set the home Wi-Fi |
+| `forget` | Forget the home Wi-Fi |
+| `out <id> <0\|1>` | Switch an output |
+| `reboot` | Restart the hub |
 
-## 4. จับคู่แอปกับตัวหลัก
+## Setup
 
-1. โทรศัพท์ต้องอยู่ในเครือข่ายบ้านเดียวกับตัวหลัก หรือต่อ Wi-Fi ของตัวหลักโดยตรง (การจับคู่จากนอกบ้านจะถูกปฏิเสธ)
-2. กดปุ่ม BOOT บนตัวหลักค้าง 1 วินาที จอจะขึ้นรหัส 6 หลัก (ใช้ได้ 2 นาที)
-3. ในแอปกด **จับคู่ตัวหลัก** แล้วใส่รหัส
-4. แอปจะได้ token และจำลายนิ้วมือ (SHA-256) ของใบรับรอง HTTPS ไว้ ใช้ตรวจตอนต่อจากนอกบ้าน
+1. **Home Wi-Fi.** On first boot the screen shows the hub's own Wi-Fi name and password. Join it, open `http://192.168.4.1` and choose your home network. You can also use the serial `wifi` command. The hub keeps its own access point on for the camera and for offline use.
+2. **Pair the app.** Use the home network or the hub's Wi-Fi. Hold BOOT for 1 s, then enter the 6-digit code in the app.
+3. **Remote access** (optional):
+   - Reserve the hub's IP on your router.
+   - Forward an external TCP port (e.g. 8443) to the hub's port **443**. Never forward port 80.
+   - In the app, set **Settings → Remote address** to `your-public-ip-or-ddns:8443`.
+   - If the router's WAN IP is in `100.64.0.0/10`, you are behind CGNAT and port forwarding will not work.
 
-## 5. เข้าจากนอกบ้าน (port forward) — ตั้งที่ router เอง
+The app tries these in order: home address → `sentinel.local` → the hub's Wi-Fi → the remote address.
 
-ชื่อเมนูในแต่ละยี่ห้ออาจต่างกันเล็กน้อย:
+## Google Home
 
-1. **จองไอพีให้ตัวหลัก**: เมนู *DHCP / Static IP* เลือกอุปกรณ์ `sentinel` (ดู MAC จากคำสั่ง `status` หรือหน้า ตั้งค่า → ตัวหลัก ในแอป) แล้วล็อกไอพีไว้ เช่น 192.168.1.50
-2. **Port forwarding / Virtual server**: พอร์ตภายนอก `8443` (TCP) ไปที่ไอพีนั้น พอร์ตภายใน `443`
-   - **ห้าม forward พอร์ต 80** เพราะเป็น HTTP ที่ไม่เข้ารหัส ใช้ได้แค่ในบ้าน
-3. **DDNS**: ถ้าไอพีบ้านเปลี่ยนบ่อย ให้สมัคร DDNS (เช่น No-IP, DuckDNS หรือ DDNS ที่ router มีให้) จะได้ชื่อเช่น `myhome.ddns.net`
-4. **เช็ค CGNAT**: เทียบ WAN IP ในหน้า router กับไอพีที่เว็บ "what is my ip" บอก ถ้าไม่ตรง หรือ WAN IP ขึ้นต้นด้วย `100.64`–`100.127` แปลว่าเป็น CGNAT ซึ่ง port forward จะใช้ไม่ได้ ต้องโทรขอ public IP จากผู้ให้บริการเน็ต
-5. ในแอป ไปที่ **ตั้งค่า → ที่อยู่นอกบ้าน** ใส่ `myhome.ddns.net:8443`
+The app talks to Google Home through the **Google Home APIs for Android** and mirrors the devices to the hub screen. The code has a `GoogleHomeBridge` interface and a demo implementation. A real bridge needs the SDK, which Google only provides after registration:
 
-แอปจะลองต่อตามลำดับ: ที่อยู่ในบ้าน → mDNS → Wi-Fi ของตัวหลัก → ที่อยู่นอกบ้าน (HTTPS)
+1. Register at <https://developers.home.google.com/apis/android>.
+2. Create an Android OAuth client for `com.smartsentinel` with your signing SHA-1, and add your account as a test user.
+3. Put the SDK `.aar` in `android/app/libs/`.
+4. Implement `GoogleHomeBridge` and use your implementation in `HubRepository`.
 
-ระบบป้องกันฝั่งตัวหลัก:
-- ใช้ token ยาว
-- ถ้าใส่ token ผิดเกิน 20 ครั้งใน 1 นาที จะล็อก 60 วินาที และแจ้งเตือน "บล็อกการล็อกอินผิดซ้ำๆ" มาที่แอป
-- จับคู่ได้เฉพาะจาก LAN
-- ใช้ HTTPS ที่แอป pin ใบรับรองไว้
+## License
 
-## 6. Google Home
-
-แอปคุยกับ Google Home ผ่าน **Google Home APIs for Android** แล้วส่งรายชื่อและสถานะอุปกรณ์ไปแสดงบนจอ OLED (`POST /api/ghome`)
-
-ตอนนี้โค้ดมีอินเทอร์เฟซ `GoogleHomeBridge` พร้อมโหมดตัวอย่าง (`DemoHomeBridge`) ส่วนตัวเชื่อมจริงต้องใช้ SDK ที่โหลดได้หลังลงทะเบียนเท่านั้น:
-
-1. เข้า <https://developers.home.google.com/apis/android> แล้วล็อกอินบัญชี Google ที่ใช้กับ Google Home
-2. ใน Google Cloud Console สร้าง project และ OAuth client แบบ Android โดยใส่ package `com.smartsentinel` กับ SHA-1 ของ keystore
-   - ดู SHA-1 ได้จากคำสั่ง `./gradlew signingReport`
-3. ใส่บัญชีตัวเองเป็น test user ในหน้า OAuth consent
-4. ดาวน์โหลดไฟล์ SDK (`.aar`) แล้ววางใน `android/app/libs/` และเพิ่ม `implementation(files("libs/..."))`
-5. เขียนคลาสใหม่ที่ implement `GoogleHomeBridge` (มีแค่ `status`, `devices` และ `setOn`) แล้วเปลี่ยน `realHome` ใน `HubRepository` จาก `UnavailableHomeBridge()` เป็นคลาสนั้น
-
-## 7. ทดสอบหน้าจอ
-
-สคริปต์ทดสอบใช้ `wm size` / `wm density` กับเครื่องจริง เพื่อจำลองจอ 16:9, 20:9, 21:9, มือถือแนวนอน, แท็บเล็ต 4:3, 16:10 และ 5:3 ถ้าใช้ emulator ให้เปิด**ทีละตัว** ด้วย `-gpu swiftshader_indirect`
-
-คู่มือใช้งานทั้งหมด (ฟังก์ชัน วิธีใช้ และทุกหน้า): [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
-
-ดูคำอธิบายโค้ดทั้งหมดได้ใน [docs/CODE.md](docs/CODE.md)
+[MIT](LICENSE)
