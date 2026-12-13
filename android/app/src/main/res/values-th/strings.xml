@@ -242,5 +242,8 @@
     <string name="wx_showers">ฝนซู่</string>
     <string name="wx_storm">พายุฝนฟ้าคะนอง</string>
     <string name="wx_unknown">—</string>
+    <string name="wake_to_main">เปิดจอแล้วกลับหน้าหลัก</string>
+    <string name="wake_to_main_on">เปิดจอขึ้นมาใหม่จะกลับไปที่หน้าหลัก</string>
+    <string name="wake_to_main_off">เปิดจอขึ้นมาใหม่จะอยู่หน้าเดิมที่ปิดไป</string>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>

@@ -248,6 +248,7 @@ static uint16_t sleepSeconds = 60; // 0 = never sleeps
 static uint16_t wakeMm = 100;      // ToF closer than this (10 cm) wakes the screen
 static uint8_t handOffSeconds = 2; // a hand held that close this long turns the screen off (0 = never)
 static bool showSeconds = false;   // seconds after the clock on the main page
+static bool wakeToMain = true;     // waking from off/AOD shows the main page (false = the page it slept on)
 static uint32_t secAnimAt = 0;     // start of the seconds slide-in/out
 static const uint16_t SEC_ANIM_MS = 450;
 
@@ -310,6 +311,7 @@ static bool morphSleep();
 
 static void wakeScreen() {
   screenWakeAt = millis();
+  if (!screenOn && wakeToMain && page != 0) { page = 0; pageAt = millis(); }
   if (morphWake()) return;
   if (screenOn && fadeDir != -1) return;
   if (!screenOn) {
@@ -357,6 +359,7 @@ static const MenuItem MENU[] = {
   {"Alert light", K_BOOL, 0, 1, ""},
   {"Hand off", K_NUM, 0, 30, "s"},
   {"Seconds", K_BOOL, 0, 1, ""},
+  {"Wake to main", K_BOOL, 0, 1, ""},
   {"Back", K_EXIT, 0, 0, ""},
 };
 static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
@@ -374,6 +377,7 @@ static int menuGet(int i) {
     case 8: return thr.light;
     case 9: return handOffSeconds;
     case 10: return showSeconds;
+    case 11: return wakeToMain;
   }
   return 0;
 }
@@ -392,6 +396,7 @@ static void menuSet(int i, int v) {
     case 8: thr.light = v; break;
     case 9: handOffSeconds = v; break;
     case 10: setSeconds(v); break;
+    case 11: wakeToMain = v; break;
   }
 }
 
@@ -408,6 +413,7 @@ static void menuSave(int i) {
     case 8: prefs.putBool("t_light", thr.light); break;
     case 9: prefs.putUChar("hand_s", handOffSeconds); break;
     case 10: prefs.putBool("secs", showSeconds); break;
+    case 11: prefs.putBool("wake_main", wakeToMain); break;
   }
 }
 
@@ -433,7 +439,9 @@ static void goAod() {
   sleepScreen();
 }
 
-static bool screenAsleep() { return !screenOn || fadeDir == -1 || morphDir == -1 || millis() - wokeFromOffAt < 1500; }
+// Off, or still animating on/off: a touch then only wakes the screen. Once the wake animation has
+// finished, taps act straight away.
+static bool screenAsleep() { return !screenOn || fadeDir != 0 || morphDir != 0; }
 
 static void onTaps(int n) {
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
@@ -1293,7 +1301,7 @@ static void fillState(JsonDocument &d) {
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
-  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds;
+  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain;
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
   disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
   disp["aodFrom"] = aodFrom; disp["aodTo"] = aodTo; disp["aodSeconds"] = aodSeconds;
@@ -1605,7 +1613,7 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 // POST /api/display: any of
 //   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
 //   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance),
-//   seconds (clock seconds), weather (on/off), wxAuto (place from the public IP),
+//   wakeToMain (waking shows the main page), seconds (clock seconds), weather (on/off), wxAuto (place from the public IP),
 //   wxLat + wxLon + wxPlace (chosen place, turns wxAuto off), wxRefresh: true,
 //   handOffSeconds 0..30 (hand held in front of the ToF turns the screen off, 0 = never), screen: true/false,
 //   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
@@ -1626,6 +1634,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
+    if (!in["wakeToMain"].isNull()) { wakeToMain = in["wakeToMain"].as<bool>(); prefs.putBool("wake_main", wakeToMain); }
     if (!in["seconds"].isNull()) { setSeconds(in["seconds"].as<bool>()); prefs.putBool("secs", showSeconds); }
     if (!in["weather"].isNull()) { wxOn = in["weather"].as<bool>(); prefs.putBool("wx_on", wxOn); wxRefresh = true; }
     if (!in["wxAuto"].isNull()) { wxAuto = in["wxAuto"].as<bool>(); prefs.putBool("wx_auto", wxAuto); wxRefresh = true; }
@@ -1923,6 +1932,7 @@ void setup() {
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   showSeconds = prefs.getBool("secs", showSeconds);
+  wakeToMain = prefs.getBool("wake_main", wakeToMain);
   wxOn = prefs.getBool("wx_on", wxOn);
   wxAuto = prefs.getBool("wx_auto", wxAuto);
   if (!wxAuto) {

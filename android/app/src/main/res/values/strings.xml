@@ -243,5 +243,8 @@
     <string name="wx_showers">Showers</string>
     <string name="wx_storm">Thunderstorm</string>
     <string name="wx_unknown">—</string>
+    <string name="wake_to_main">Wake to the main page</string>
+    <string name="wake_to_main_on">Turning the screen back on shows the main page</string>
+    <string name="wake_to_main_off">Turning the screen back on shows the page it was on</string>
     <string name="err_generic">Pairing failed. Try again.</string>
 </resources>

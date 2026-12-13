@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FrontHand
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sensors
@@ -74,21 +75,23 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display, w: Weather) {
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        HubToggle(0, 8, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        HubToggle(0, 9, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        HubItem(1, 8, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        HubItem(1, 9, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        HubItem(2, 8, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        HubItem(2, 9, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        HubItem(3, 8, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
+        HubItem(3, 9, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
             else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
             else stringResource(R.string.screen_hand_desc, d.handOffSeconds), enabled = d.tof) { editing = "hand" }
-        HubToggle(4, 8, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
-        HubToggle(5, 8, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
-        HubItem(6, 8, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        HubToggle(4, 9, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
+        HubToggle(5, 9, Icons.Filled.Home, stringResource(R.string.wake_to_main),
+            stringResource(if (d.wakeToMain) R.string.wake_to_main_on else R.string.wake_to_main_off), d.wakeToMain) { vm.display("wakeToMain" to it) }
+        HubToggle(6, 9, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        HubItem(7, 9, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        HubItem(7, 8, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        HubItem(8, 9, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
     }
 
     WeatherSection(vm, w)

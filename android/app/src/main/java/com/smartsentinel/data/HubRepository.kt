@@ -249,6 +249,7 @@ class HubRepository(
             wakeMm = int("wakeMm") ?: d.wakeMm,
             handOffSeconds = int("handOffSeconds") ?: d.handOffSeconds,
             seconds = bool("seconds") ?: d.seconds,
+            wakeToMain = bool("wakeToMain") ?: d.wakeToMain,
             autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
             brightness = int("brightness") ?: d.brightness,
             cal = cal,

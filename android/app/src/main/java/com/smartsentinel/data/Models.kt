@@ -54,6 +54,8 @@ data class Display(
     val handOffSeconds: Int = 2,
     /** Seconds after the clock on the main page. */
     val seconds: Boolean = false,
+    /** Waking from off/AOD shows the main page; false = the page the screen slept on. */
+    val wakeToMain: Boolean = true,
     val autoBrightness: Boolean = true,
     val brightness: Int = 200,
     val current: Int = 200,
