@@ -131,21 +131,26 @@ static int32_t dhtWait(int level, uint32_t maxUs) {
 
 // One DHT11 transaction with interrupts left on. Every wait has a timeout, so it never takes more than
 // a few milliseconds; a measurement disturbed by an interrupt just fails the checksum and is retried later.
+static int dhtStage = 0;  // where the last failed read stopped (for the "dht" serial command)
+
 static bool dhtRead(float &t, float &h) {
   uint8_t d[5] = {0, 0, 0, 0, 0};
+  dhtStage = 0;
   pinMode(PIN_DHT, OUTPUT);
   digitalWrite(PIN_DHT, LOW);
   delay(20);  // start signal: at least 18 ms low
   pinMode(PIN_DHT, INPUT_PULLUP);
   // Response: the sensor pulls low ~80 us, releases ~80 us, then starts the first bit.
-  if (dhtWait(0, 200) < 0 || dhtWait(1, 200) < 0 || dhtWait(0, 200) < 0) return false;
+  if (dhtWait(0, 200) < 0) { dhtStage = 1; return false; }  // no answer at all: wiring or power
+  if (dhtWait(1, 200) < 0) { dhtStage = 2; return false; }
+  if (dhtWait(0, 200) < 0) { dhtStage = 3; return false; }
   for (int i = 0; i < 40; i++) {
-    if (dhtWait(1, 200) < 0) return false;  // ~50 us low before each bit
+    if (dhtWait(1, 200) < 0) { dhtStage = 10 + i; return false; }  // ~50 us low before each bit
     int32_t high = dhtWait(0, 200);         // high ~27 us = 0, ~70 us = 1
-    if (high < 0) return false;
+    if (high < 0) { dhtStage = 60 + i; return false; }
     if (high > 45) d[i / 8] |= 0x80 >> (i % 8);
   }
-  if (((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4]) return false;
+  if (((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4]) { dhtStage = 100; return false; }
   h = d[0] + d[1] * 0.1f;
   t = (d[2] & 0x7F) + d[3] * 0.1f;
   if (d[2] & 0x80) t = -t;
@@ -238,17 +243,28 @@ struct CalPoint { uint16_t light; uint8_t b; };
 static CalPoint cal[20];           // sorted by light
 static int calCount = 0;
 
+static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
+static uint32_t fadeStart = 0;
+static const uint16_t FADE_IN_MS = 500, FADE_OUT_MS = 350;
+
+// Turns the screen on with a fade-in from black. Also cancels a fade-out in progress.
 static void wakeScreen() {
   screenWakeAt = millis();
-  if (screenOn) return;
-  screenOn = true;
-  if (oledOk) oled.setPowerSave(0);
+  if (screenOn && fadeDir != -1) return;
+  if (!screenOn) {
+    screenOn = true;
+    curBright = 0;
+    if (oledOk) { oled.setContrast(0); oled.setPowerSave(0); }
+  }
+  fadeDir = 1;
+  fadeStart = millis();
 }
 
+// Fades out; the panel is powered down when the fade ends (see the brightness step in loop()).
 static void sleepScreen() {
-  if (!screenOn) return;
-  screenOn = false;
-  if (oledOk) oled.setPowerSave(1);
+  if (!screenOn || fadeDir == -1) return;
+  fadeDir = -1;
+  fadeStart = millis();
 }
 
 // Brightness for a light reading: straight lines between the calibration points, flat beyond the ends.
@@ -476,7 +492,7 @@ static void drawOled() {
     oled.drawStr(0, 44, "Password:");
     oled.drawStr(0, 54, SENTINEL_AP_PASS);
     oled.drawStr(0, 64, "Open http://192.168.4.1");
-  } else if (activeAlerts && (millis() / 1000) % 2) {
+  } else if (activeAlerts && (millis() / 1000) % 10 < 3) {  // alert summary 3 s out of every 10
     drawHeader("ALERT");
     oled.setFont(u8g2_font_7x13B_tr);
     int y = 28;
@@ -1089,6 +1105,14 @@ static void serialCommand(String line) {
       if (Wire.endTransmission() == 0) Serial.printf("[i2c] device at 0x%02X\n", a);
     }
     Serial.println("[i2c] scan done");
+  } else if (line == "dht") {
+    for (int i = 0; i < 5; i++) {
+      float t, h;
+      bool ok = dhtRead(t, h);
+      if (ok) Serial.printf("[dht] ok %.1f C %.1f %%\n", t, h);
+      else Serial.printf("[dht] fail at stage %d (1 = no reply: check wiring/power, 100 = checksum)\n", dhtStage);
+      delay(2200);
+    }
   } else if (line.startsWith("tof")) {
     // "tof [seconds]": live ToF distance and light reading (default 30 s).
     int secs = line.length() > 4 ? constrain(line.substring(4).toInt(), 1, 120) : 30;
@@ -1314,16 +1338,32 @@ void loop() {
     }
   }
 
-  // Light sensor and screen brightness, five times a second.
-  static uint32_t lastLight = 0;
+  // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
+  static uint32_t lastLight = 0, lastBright = 0;
   if (now - lastLight > 200) {
     lastLight = now;
     int raw = analogRead(PIN_LIGHT);
     Guard g;
     lightAvg = lightAvg < 0 ? raw : lightAvg * 0.8f + raw * 0.2f;
+  }
+  if (now - lastBright >= 15) {
+    lastBright = now;
+    Guard g;
     if (previewBright >= 0 && (int32_t)(now - previewUntil) > 0) previewBright = -1;
     uint8_t want = previewBright >= 0 ? previewBright : autoBright ? calBrightness(lightAvg) : manualBright;
-    if (oledOk && abs((int)want - (int)curBright) >= 2) { curBright = want; oled.setContrast(want); }
+    if (fadeDir) {
+      float t = min(1.0f, (millis() - fadeStart) / float(fadeDir > 0 ? FADE_IN_MS : FADE_OUT_MS));
+      float e = fadeDir > 0 ? 1 - powf(1 - t, 3) : powf(1 - t, 3);  // ease-out cubic in, ease-in cubic out
+      uint8_t v = (uint8_t)lroundf(want * e);
+      if (oledOk && v != curBright) { curBright = v; oled.setContrast(v); }
+      if (t >= 1) {
+        if (fadeDir < 0) { screenOn = false; if (oledOk) oled.setPowerSave(1); }
+        fadeDir = 0;
+      }
+    } else if (screenOn && oledOk && abs((int)want - (int)curBright) >= 2) {
+      curBright = want;
+      oled.setContrast(want);
+    }
     if (screenOn && sleepSeconds && previewBright < 0 && !pairingActive() && staConfigured &&
         (int32_t)(millis() - screenWakeAt) > (int32_t)(sleepSeconds * 1000UL)) sleepScreen();  // screenWakeAt can be newer than `now`
   }
