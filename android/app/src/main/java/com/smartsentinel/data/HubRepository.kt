@@ -238,6 +238,9 @@ class HubRepository(
             autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
             brightness = int("brightness") ?: d.brightness,
             cal = cal,
+            tap = bool("tap") ?: d.tap,
+            aod = bool("aod") ?: d.aod,
+            aodItems = int("aodItems") ?: d.aodItems,
         )
     }
 

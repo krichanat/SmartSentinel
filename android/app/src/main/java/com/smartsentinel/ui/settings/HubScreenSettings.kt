@@ -10,7 +10,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Sensors
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -66,15 +69,40 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        Toggle(0, 5, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        Toggle(0, 6, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        Item(1, 5, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        Item(1, 6, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        Item(2, 5, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        Item(2, 6, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        Item(3, 5, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        Toggle(3, 6, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        Item(4, 6, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        Item(4, 5, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        Item(5, 6, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+    }
+
+    SectionHeader(stringResource(R.string.section_aod))
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        val items = listOf(
+            Display.AOD_TIME to R.string.aod_time,
+            Display.AOD_TEMP to R.string.aod_temp,
+            Display.AOD_HUM to R.string.aod_hum,
+            Display.AOD_ALERTS to R.string.aod_alerts,
+            Display.AOD_STATUS to R.string.aod_status,
+        )
+        val count = 1 + items.size
+        Toggle(0, count, Icons.Filled.AccessTime, stringResource(R.string.aod), stringResource(R.string.aod_desc), d.aod) { vm.display("aod" to it) }
+        items.forEachIndexed { i, (bit, label) ->
+            val on = d.aodItems and bit != 0
+            SegmentedListItem(
+                checked = on,
+                onCheckedChange = { vm.display("aodItems" to (if (it) d.aodItems or bit else d.aodItems and bit.inv())) },
+                enabled = d.aod,
+                shapes = ListItemDefaults.segmentedShapes(i + 1, count),
+                modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+                trailingContent = { Checkbox(checked = on, onCheckedChange = null, enabled = d.aod) },
+            ) { Text(stringResource(label)) }
+        }
     }
 
     SectionHeader(stringResource(R.string.section_brightness))

@@ -38,7 +38,21 @@ data class Display(
     val tof: Boolean = false,
     val distance: Int = -1,
     val cal: List<CalPoint> = emptyList(),
-)
+    /** A finger on the light sensor works like the BOOT button. */
+    val tap: Boolean = true,
+    /** Always-on display instead of switching the panel off; [aodItems] uses the AOD_* bits. */
+    val aod: Boolean = false,
+    val aodItems: Int = 0x0F,
+    val aodActive: Boolean = false,
+) {
+    companion object {
+        const val AOD_TIME = 1
+        const val AOD_TEMP = 2
+        const val AOD_HUM = 4
+        const val AOD_ALERTS = 8
+        const val AOD_STATUS = 16
+    }
+}
 
 @Serializable
 data class CalPoint(val light: Int, val b: Int)

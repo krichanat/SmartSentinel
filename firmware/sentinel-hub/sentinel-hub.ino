@@ -26,6 +26,7 @@
 #include <U8g2lib.h>
 #include <driver/gpio.h>
 #include <VL53L0X.h>
+#include <ArduinoOTA.h>
 #include <esp_timer.h>
 #include <ArduinoJson.h>
 #include <esp_http_server.h>
@@ -243,6 +244,13 @@ struct CalPoint { uint16_t light; uint8_t b; };
 static CalPoint cal[20];           // sorted by light
 static int calCount = 0;
 
+static bool tapEnabled = true;     // a finger on the light sensor works like BOOT
+static bool aodEnabled = false;    // always-on display instead of switching the panel off
+static uint8_t aodItems = 0x0F;    // AOD_* bits below
+static bool aodActive = false;     // showing the always-on display right now
+enum { AOD_TIME = 1, AOD_TEMP = 2, AOD_HUM = 4, AOD_ALERTS = 8, AOD_STATUS = 16 };
+static uint32_t wokeFromOffAt = 0; // when the screen last came on from off/AOD
+
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
 static uint32_t fadeStart = 0;
 static const uint16_t FADE_IN_MS = 500, FADE_OUT_MS = 350;
@@ -253,6 +261,8 @@ static void wakeScreen() {
   if (screenOn && fadeDir != -1) return;
   if (!screenOn) {
     screenOn = true;
+    aodActive = false;
+    wokeFromOffAt = millis();
     curBright = 0;
     if (oledOk) { oled.setContrast(0); oled.setPowerSave(0); }
   }
@@ -265,6 +275,17 @@ static void sleepScreen() {
   if (!screenOn || fadeDir == -1) return;
   fadeDir = -1;
   fadeStart = millis();
+}
+
+static void nextPage();
+
+// BOOT short press or a tap on the light sensor: wake the screen if it is off (or was woken just now,
+// e.g. by the hand passing the distance sensor on its way), otherwise show the next page. Either way
+// the sleep countdown starts again.
+static void userPress() {
+  bool justWoke = !screenOn || fadeDir == -1 || millis() - wokeFromOffAt < 1500;
+  wakeScreen();
+  if (!justWoke) nextPage();
 }
 
 // Brightness for a light reading: straight lines between the calibration points, flat beyond the ends.
@@ -470,11 +491,54 @@ static void drawHeader(const char *title) {
   oled.drawHLine(0, 13, 128);
 }
 
+// Always-on display: only the chosen items, small, moved a few pixels every minute against burn-in.
+static void drawAod() {
+  oled.clearBuffer();
+  char lines[4][24];
+  int n = 0;
+  char big[8] = "";
+  if (aodItems & AOD_TIME) {
+    time_t t = time(nullptr);
+    if (t > 1700000000) { struct tm tm; localtime_r(&t, &tm); snprintf(big, sizeof(big), "%02d:%02d", tm.tm_hour, tm.tm_min); }
+  }
+  if ((aodItems & (AOD_TEMP | AOD_HUM)) && !isnan(temperature)) {
+    if ((aodItems & AOD_TEMP) && (aodItems & AOD_HUM)) snprintf(lines[n++], 24, "%.1f\xB0""C  %.0f%%", temperature, humidity);
+    else if (aodItems & AOD_TEMP) snprintf(lines[n++], 24, "%.1f\xB0""C", temperature);
+    else snprintf(lines[n++], 24, "%.0f%% RH", humidity);
+  }
+  if ((aodItems & AOD_ALERTS) && activeAlerts) {
+    const char *a = (activeAlerts & A_TEMP_HIGH) ? "Temp high" : (activeAlerts & A_TEMP_LOW) ? "Temp low" :
+                    (activeAlerts & A_HUM_HIGH) ? "Humidity high" : (activeAlerts & A_HUM_LOW) ? "Humidity low" :
+                    (activeAlerts & A_SENSOR) ? "Sensor fault" : "Camera offline";
+    snprintf(lines[n++], 24, "! %s", a);
+  }
+  if (aodItems & AOD_STATUS)
+    snprintf(lines[n++], 24, "%s %s", WiFi.status() == WL_CONNECTED ? "WiFi" : "----", camOnline ? "Cam" : "---");
+  int h = (big[0] ? 24 : 0) + n * 12;
+  uint32_t minute = millis() / 60000;
+  int dx = (int)(minute % 5) * 2 - 4, dy = (int)((minute / 5) % 5) * 2 - 4;
+  int y = (64 - h) / 2 + dy;
+  if (big[0]) {
+    oled.setFont(u8g2_font_logisoso20_tn);
+    oled.drawStr((128 - oled.getStrWidth(big)) / 2 + dx, y + 21, big);
+    y += 24;
+  }
+  oled.setFont(u8g2_font_6x12_tf);
+  for (int i = 0; i < n; i++) {
+    y += 12;
+    oled.drawStr((128 - oled.getStrWidth(lines[i])) / 2 + dx, y - 2, lines[i]);
+  }
+  oled.sendBuffer();
+}
+
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
   if (pairingActive() || !staConfigured) wakeScreen();  // codes and setup info are always shown
-  if (!screenOn) return;
+  if (!screenOn) {
+    if (aodActive) drawAod();
+    return;
+  }
   oled.clearBuffer();
   if (pairingActive()) {
     drawHeader("Pair phone");
@@ -688,6 +752,7 @@ static void fillState(JsonDocument &d) {
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm;
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
+  disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
   disp["light"] = (int)lroundf(max(lightAvg, 0.0f)); disp["tof"] = tofOk; disp["distance"] = tofMm;
   JsonArray ca = disp["cal"].to<JsonArray>();
   for (int i = 0; i < calCount; i++) { JsonObject p = ca.add<JsonObject>(); p["light"] = cal[i].light; p["b"] = cal[i].b; }
@@ -990,7 +1055,8 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 //   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
 //   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance), screen: true/false,
 //   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
-//   calAdd 1..255 (point at the current light level), calDelete index, calClear: true
+//   calAdd 1..255 (point at the current light level), calDelete index, calClear: true,
+//   tap (finger on the light sensor = BOOT), aod (always-on display), aodItems (1 time, 2 temp, 4 humidity, 8 alerts, 16 status)
 static esp_err_t displayHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
   JsonDocument in;
@@ -1009,6 +1075,16 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
     if (!in["brightness"].isNull()) { manualBright = constrain(in["brightness"].as<int>(), 1, 255); prefs.putUChar("man_b", manualBright); }
     if (!in["screen"].isNull()) { if (in["screen"].as<bool>()) wakeScreen(); else sleepScreen(); }
+    if (!in["tap"].isNull()) { tapEnabled = in["tap"].as<bool>(); prefs.putBool("tap", tapEnabled); }
+    if (!in["aodItems"].isNull()) { aodItems = in["aodItems"].as<int>() & 0x1F; prefs.putUChar("aod_items", aodItems); }
+    if (!in["aod"].isNull()) {
+      aodEnabled = in["aod"].as<bool>();
+      prefs.putBool("aod", aodEnabled);
+      if (!screenOn && fadeDir == 0 && aodEnabled != aodActive) {  // apply now if the screen is already off
+        aodActive = aodEnabled;
+        if (oledOk) { if (aodActive) { oled.setContrast(0); oled.setPowerSave(0); } else oled.setPowerSave(1); }
+      }
+    }
     if (!in["preview"].isNull()) {
       int p = in["preview"].as<int>();
       previewBright = p < 0 ? -1 : constrain(p, 1, 255);
@@ -1203,6 +1279,9 @@ void setup() {
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
   autoBright = prefs.getBool("auto_b", autoBright);
   manualBright = prefs.getUChar("man_b", manualBright);
+  tapEnabled = prefs.getBool("tap", tapEnabled);
+  aodEnabled = prefs.getBool("aod", aodEnabled);
+  aodItems = prefs.getUChar("aod_items", aodItems);
   calCount = min((int)(prefs.getBytesLength("cal") / sizeof(CalPoint)), 20);
   if (calCount) prefs.getBytes("cal", cal, calCount * sizeof(CalPoint));
   uint32_t rgb = prefs.getUInt("led_rgb", 0xFFFFFF);
@@ -1253,7 +1332,13 @@ void setup() {
   } else {
     Serial.println("[wifi] no home network yet: join the hub AP and open http://192.168.4.1, or type: wifi <ssid> <password>");
   }
-  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");  // Thailand, UTC+7; only works with internet
+  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");
+  // Firmware updates over the home network (arduino-cli upload -p <hub ip>), password = camera key.
+  // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
+  ArduinoOTA.setHostname("smartsentinel");
+  ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
+  ArduinoOTA.onStart([] { Guard g; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
+  ArduinoOTA.begin();  // Thailand, UTC+7; only works with internet
 
   MDNS.begin("sentinel");
   MDNS.addService("sentinel", "tcp", 80);
@@ -1305,9 +1390,8 @@ void loop() {
     else if (!bootLong && now - bootDown > 1000) { bootLong = true; if (!pairingActive()) startPairing(); }
   } else {
     if (bootDown && !bootLong && now - bootDown > 40) {  // 40 ms debounce
-      bool wasOn = screenOn;
-      { Guard g; wakeScreen(); }
-      if (wasOn) nextPage();  // the first press only wakes the screen
+      Guard g;
+      userPress();
     }
     bootDown = 0;
   }
@@ -1340,11 +1424,24 @@ void loop() {
 
   // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
   static uint32_t lastLight = 0, lastBright = 0;
-  if (now - lastLight > 200) {
+  // Sampled every 20 ms. A finger on the sensor makes the reading jump far from the room level
+  // (lightAvg); lifting it again within 1.2 s is a tap. Readings while covered do not move lightAvg,
+  // and a change that lasts over 3 s (room lights switched) becomes the new room level.
+  static bool covered = false;
+  static uint32_t coverStart = 0;
+  if (now - lastLight >= 20) {
     lastLight = now;
     int raw = analogRead(PIN_LIGHT);
     Guard g;
-    lightAvg = lightAvg < 0 ? raw : lightAvg * 0.8f + raw * 0.2f;
+    if (lightAvg < 0) lightAvg = raw;
+    bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
+    if (c && !covered) { covered = true; coverStart = now; }
+    else if (!c && covered) {
+      covered = false;
+      uint32_t held = now - coverStart;
+      if (tapEnabled && held >= 40 && held <= 1200) userPress();
+    } else if (c && now - coverStart > 3000) { covered = false; lightAvg = raw; }
+    if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
   }
   if (now - lastBright >= 15) {
     lastBright = now;
@@ -1357,7 +1454,12 @@ void loop() {
       uint8_t v = (uint8_t)lroundf(want * e);
       if (oledOk && v != curBright) { curBright = v; oled.setContrast(v); }
       if (t >= 1) {
-        if (fadeDir < 0) { screenOn = false; if (oledOk) oled.setPowerSave(1); }
+        if (fadeDir < 0) {
+          screenOn = false;
+          aodActive = aodEnabled;
+          if (oledOk) { if (aodActive) oled.setContrast(0); else oled.setPowerSave(1); }
+          curBright = 0;
+        }
         fadeDir = 0;
       }
     } else if (screenOn && oledOk && abs((int)want - (int)curBright) >= 2) {
@@ -1370,6 +1472,7 @@ void loop() {
 
   if (now - lastOled > 250) { lastOled = now; drawOled(); }
 
+  ArduinoOTA.handle();
   if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));
   delay(10);
 }

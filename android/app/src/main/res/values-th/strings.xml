@@ -195,5 +195,15 @@
         <item quantity="one">ใช้ค่าคาลิเบรต %d จุด</item>
         <item quantity="other">ใช้ค่าคาลิเบรต %d จุด</item>
     </plurals>
+    <string name="screen_tap">แตะเซ็นเซอร์แสง</string>
+    <string name="screen_tap_desc">แตะเร็วๆ เพื่อเปิดจอ แตะอีกครั้งเพื่อเปลี่ยนหน้า (เหมือนปุ่ม BOOT)</string>
+    <string name="section_aod">Always-on display</string>
+    <string name="aod">Always-on display (AOD)</string>
+    <string name="aod_desc">เมื่อจอปิด ยังแสดงข้อมูลสรุปแบบหรี่ไว้</string>
+    <string name="aod_time">เวลา</string>
+    <string name="aod_temp">อุณหภูมิ</string>
+    <string name="aod_hum">ความชื้น</string>
+    <string name="aod_alerts">การแจ้งเตือน</string>
+    <string name="aod_status">สถานะ Wi-Fi และกล้อง</string>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>

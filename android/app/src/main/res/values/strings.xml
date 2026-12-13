@@ -196,5 +196,15 @@
         <item quantity="one">%d calibration point</item>
         <item quantity="other">%d calibration points</item>
     </plurals>
+    <string name="screen_tap">Tap the light sensor</string>
+    <string name="screen_tap_desc">A quick touch turns the screen on, then changes the page (like BOOT)</string>
+    <string name="section_aod">Always-on display</string>
+    <string name="aod">Always-on display</string>
+    <string name="aod_desc">When the screen turns off, keep showing a dim summary</string>
+    <string name="aod_time">Time</string>
+    <string name="aod_temp">Temperature</string>
+    <string name="aod_hum">Humidity</string>
+    <string name="aod_alerts">Alerts</string>
+    <string name="aod_status">Wi-Fi and camera status</string>
     <string name="err_generic">Pairing failed. Try again.</string>
 </resources>
