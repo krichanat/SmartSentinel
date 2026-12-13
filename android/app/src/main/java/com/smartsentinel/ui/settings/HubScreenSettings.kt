@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Timer
@@ -35,6 +36,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,9 +93,16 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
             Display.AOD_ALERTS to R.string.aod_alerts,
             Display.AOD_STATUS to R.string.aod_status,
         )
-        val count = 1 + items.size
+        val count = 3 + items.size
         Toggle(0, count, Icons.Filled.AccessTime, stringResource(R.string.aod), stringResource(R.string.aod_desc), d.aod) { vm.display("aod" to it) }
-        items.forEachIndexed { i, (bit, label) ->
+        Item(1, count, Icons.Filled.Schedule, stringResource(R.string.aod_hours),
+            if (d.aodFrom == d.aodTo) stringResource(R.string.aod_all_day) else stringResource(R.string.aod_hours_line, hhmm(d.aodFrom), hhmm(d.aodTo)),
+            enabled = d.aod) { editing = "aodHours" }
+        Item(2, count, Icons.Filled.Timer, stringResource(R.string.aod_off_after),
+            if (d.aodSeconds == 0) stringResource(R.string.aod_stays) else stringResource(R.string.screen_after_s, d.aodSeconds),
+            enabled = d.aod) { editing = "aodSeconds" }
+        items.forEachIndexed { j, (bit, label) ->
+            val i = j + 2
             val on = d.aodItems and bit != 0
             SegmentedListItem(
                 checked = on,
@@ -133,16 +143,22 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
             stringResource(R.string.unit_s), { editing = null }) { vm.display("sleepSeconds" to it); editing = null }
         "wake" -> NumberDialog(stringResource(R.string.screen_wake), stringResource(R.string.screen_wake_hint), d.wakeMm / 10, 2..100,
             stringResource(R.string.unit_cm), { editing = null }) { vm.display("wakeMm" to it * 10); editing = null }
+        "aodSeconds" -> NumberDialog(stringResource(R.string.aod_off_after), stringResource(R.string.aod_off_after_hint), d.aodSeconds, 0..3600,
+            stringResource(R.string.unit_s), { editing = null }) { vm.display("aodSeconds" to it); editing = null }
+        "aodHours" -> AodHoursDialog(d.aodFrom, d.aodTo, { editing = null }) { from, to -> vm.display("aodFrom" to from, "aodTo" to to); editing = null }
         "page" -> NumberDialog(stringResource(R.string.screen_page), stringResource(R.string.screen_interval_desc), d.pageSeconds, 0..300,
             stringResource(R.string.unit_s), { editing = null }) { vm.display("pageSeconds" to it); editing = null }
     }
     if (calibrating) CalibrationSheet(vm, d) { calibrating = false }
 }
 
+private fun hhmm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+
 @Composable
-private fun Item(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, onClick: () -> Unit) {
+private fun Item(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, enabled: Boolean = true, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
+        enabled = enabled,
         shapes = ListItemDefaults.segmentedShapes(index, count),
         modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
         leadingContent = { Icon(icon, contentDescription = null) },
@@ -161,6 +177,37 @@ private fun Toggle(index: Int, count: Int, icon: ImageVector, title: String, sup
         supportingContent = { Text(supporting) },
         trailingContent = { Switch(checked = checked, onCheckedChange = null) },
     ) { Text(title) }
+}
+
+/** AOD hours: two Material time pickers (start, end); the same time for both means all day. */
+@Composable
+private fun AodHoursDialog(from: Int, to: Int, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+    var step by rememberSaveable { mutableStateOf(0) }
+    var start by rememberSaveable { mutableStateOf(from) }
+    val init = if (step == 0) from else to
+    val picker = rememberTimePickerState(initialHour = init / 60, initialMinute = init % 60, is24Hour = true)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(if (step == 0) R.string.aod_from else R.string.aod_to)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.aod_hours_hint))
+                androidx.compose.runtime.key(step) { TimePicker(state = picker, modifier = Modifier.padding(top = 16.dp)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val m = picker.hour * 60 + picker.minute
+                if (step == 0) { start = m; step = 1 } else onSave(start, m)
+            }) { Text(stringResource(if (step == 0) R.string.next else R.string.save)) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onSave(0, 0) }) { Text(stringResource(R.string.aod_all_day)) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            }
+        },
+    )
 }
 
 /** A whole number in [range], typed exactly (to the second or centimetre). */

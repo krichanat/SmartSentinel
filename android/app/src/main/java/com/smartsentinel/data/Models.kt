@@ -44,6 +44,11 @@ data class Display(
     val aod: Boolean = false,
     val aodItems: Int = 0x0F,
     val aodActive: Boolean = false,
+    /** AOD allowed between these minutes of the day; equal = all day. */
+    val aodFrom: Int = 0,
+    val aodTo: Int = 0,
+    /** AOD switches off after this many seconds; 0 = stays. */
+    val aodSeconds: Int = 0,
 ) {
     companion object {
         const val AOD_TIME = 1

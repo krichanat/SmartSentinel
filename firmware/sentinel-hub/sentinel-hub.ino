@@ -227,6 +227,9 @@ static bool pairingActive() { return pairCode[0] && (int32_t)(pairUntil - millis
 // ---------- sensor + alerts ----------
 
 // ---------- screen power, ToF wake and brightness ----------
+static int page = 0;
+static uint32_t pageAt = 0;
+static uint16_t pageSeconds = 4;  // 0 = pages change only with BOOT or the app
 static VL53L0X tofDev;
 static bool tofOk = false;
 static int tofMm = -1;             // last valid distance, -1 = nothing in range
@@ -250,6 +253,21 @@ static uint8_t aodItems = 0x0F;    // AOD_* bits below
 static bool aodActive = false;     // showing the always-on display right now
 enum { AOD_TIME = 1, AOD_TEMP = 2, AOD_HUM = 4, AOD_ALERTS = 8, AOD_STATUS = 16 };
 static uint32_t wokeFromOffAt = 0; // when the screen last came on from off/AOD
+static uint16_t aodFrom = 0, aodTo = 0; // AOD allowed between these minutes of the day (equal = all day)
+static uint16_t aodSeconds = 0;    // AOD switches the panel off after this long (0 = stays)
+static uint32_t aodAt = 0;
+static bool aodForce = false, aodForced = false;  // a double tap asks for AOD outside its hours
+
+// Is the always-on display allowed now? Without the time (no internet yet) it always is.
+static bool aodAllowedNow() {
+  if (aodFrom == aodTo) return true;
+  time_t t = time(nullptr);
+  if (t < 1700000000) return true;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  int m = tm.tm_hour * 60 + tm.tm_min;
+  return aodFrom < aodTo ? (m >= aodFrom && m < aodTo) : (m >= aodFrom || m < aodTo);
+}
 
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
 static uint32_t fadeStart = 0;
@@ -282,10 +300,159 @@ static void nextPage();
 // BOOT short press or a tap on the light sensor: wake the screen if it is off (or was woken just now,
 // e.g. by the hand passing the distance sensor on its way), otherwise show the next page. Either way
 // the sleep countdown starts again.
-static void userPress() {
-  bool justWoke = !screenOn || fadeDir == -1 || millis() - wokeFromOffAt < 1500;
+// ---------- on-screen settings, driven by taps on the light sensor ----------
+// Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
+// Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
+// Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = -5, 2 taps = save and back to the list.
+enum UiMode { UI_PAGES, UI_MENU, UI_EDIT };
+static UiMode uiMode = UI_PAGES;
+static int menuIndex = 0;
+enum ItemKind { K_BOOL, K_NUM, K_EXIT };
+struct MenuItem { const char *name; ItemKind kind; int lo, hi; const char *unit; };
+static const MenuItem MENU[] = {
+  {"Auto bright", K_BOOL, 0, 1, ""},
+  {"Brightness", K_NUM, 1, 100, "%"},
+  {"Screen off", K_NUM, 0, 3600, "s"},
+  {"Page every", K_NUM, 0, 300, "s"},
+  {"Wake dist", K_NUM, 2, 100, "cm"},
+  {"Tap sensor", K_BOOL, 0, 1, ""},
+  {"AOD", K_BOOL, 0, 1, ""},
+  {"AOD off", K_NUM, 0, 3600, "s"},
+  {"Alert light", K_BOOL, 0, 1, ""},
+  {"Back", K_EXIT, 0, 0, ""},
+};
+static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
+
+static int menuGet(int i) {
+  switch (i) {
+    case 0: return autoBright;
+    case 1: return (manualBright * 100 + 127) / 255;
+    case 2: return sleepSeconds;
+    case 3: return pageSeconds;
+    case 4: return wakeMm / 10;
+    case 5: return tapEnabled;
+    case 6: return aodEnabled;
+    case 7: return aodSeconds;
+    case 8: return thr.light;
+  }
+  return 0;
+}
+
+static void menuSet(int i, int v) {
+  v = constrain(v, MENU[i].lo, MENU[i].hi);
+  switch (i) {
+    case 0: autoBright = v; break;
+    case 1: manualBright = max(1, v * 255 / 100); break;
+    case 2: sleepSeconds = v; break;
+    case 3: pageSeconds = v; break;
+    case 4: wakeMm = v * 10; break;
+    case 5: tapEnabled = v; break;
+    case 6: aodEnabled = v; break;
+    case 7: aodSeconds = v; break;
+    case 8: thr.light = v; break;
+  }
+}
+
+static void menuSave(int i) {
+  switch (i) {
+    case 0: prefs.putBool("auto_b", autoBright); break;
+    case 1: prefs.putUChar("man_b", manualBright); break;
+    case 2: prefs.putUShort("sleep_s", sleepSeconds); break;
+    case 3: prefs.putUShort("page_s", pageSeconds); break;
+    case 4: prefs.putUShort("wake_mm", wakeMm); break;
+    case 5: prefs.putBool("tap", tapEnabled); break;
+    case 6: prefs.putBool("aod", aodEnabled); break;
+    case 7: prefs.putUShort("aod_s", aodSeconds); break;
+    case 8: prefs.putBool("t_light", thr.light); break;
+  }
+}
+
+static void menuValueText(int i, char *out, size_t n) {
+  int v = menuGet(i);
+  if (MENU[i].kind == K_BOOL) snprintf(out, n, "%s", v ? "on" : "off");
+  else if (v == 0 && i == 2) snprintf(out, n, "never");
+  else if (v == 0 && i == 3) snprintf(out, n, "BOOT");
+  else if (v == 0 && i == 7) snprintf(out, n, "stays");
+  else snprintf(out, n, "%d%s", v, MENU[i].unit);
+}
+
+static void menuExit() {
+  if (uiMode == UI_EDIT) menuSave(menuIndex);
+  uiMode = UI_PAGES;
+  pageAt = millis();
+}
+
+// Double tap on a page: fade to the always-on display (or off, if AOD is switched off).
+static void goAod() {
+  menuExit();
+  aodForce = true;
+  sleepScreen();
+}
+
+static bool screenAsleep() { return !screenOn || fadeDir == -1 || millis() - wokeFromOffAt < 1500; }
+
+static void onTaps(int n) {
+  if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
+  wakeScreen();                                  // restarts the sleep countdown
+  Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
+  if (uiMode == UI_PAGES) {
+    if (n == 1) nextPage();
+    else if (n == 2) goAod();
+    else { uiMode = UI_MENU; menuIndex = 0; }
+  } else if (uiMode == UI_MENU) {
+    if (n == 1) menuIndex = (menuIndex + 1) % MENU_N;
+    else if (n == 2) {
+      const MenuItem &m = MENU[menuIndex];
+      if (m.kind == K_BOOL) { menuSet(menuIndex, !menuGet(menuIndex)); menuSave(menuIndex); }
+      else if (m.kind == K_NUM) uiMode = UI_EDIT;
+      else menuExit();
+    }
+  } else {
+    if (n == 1) menuSet(menuIndex, menuGet(menuIndex) + 1);
+    else if (n == 2) { menuSave(menuIndex); uiMode = UI_MENU; }
+    else menuSet(menuIndex, menuGet(menuIndex) - 5);
+  }
+}
+
+// Holding a finger on the sensor: first = the moment it counts as a hold, then every 0.5 s.
+static void onHold(bool first) {
+  if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
-  if (!justWoke) nextPage();
+  if (uiMode == UI_EDIT) menuSet(menuIndex, menuGet(menuIndex) + 1);  // +1 every 0.5 s = 2 per second
+  else if (uiMode == UI_MENU && first) menuExit();
+}
+
+static void userPress() { onTaps(1); }
+
+static void drawHeader(const char *title);
+
+static void drawMenu() {
+  char v[16];
+  oled.clearBuffer();
+  if (uiMode == UI_EDIT) {
+    const MenuItem &m = MENU[menuIndex];
+    drawHeader(m.name);
+    menuValueText(menuIndex, v, sizeof(v));
+    oled.setFont(u8g2_font_logisoso22_tf);
+    oled.drawStr((128 - oled.getStrWidth(v)) / 2, 42, v);
+    int w = (long)(menuGet(menuIndex) - m.lo) * 124 / max(1, m.hi - m.lo);
+    oled.drawFrame(0, 47, 128, 6);
+    oled.drawBox(2, 49, w, 2);
+    oled.setFont(u8g2_font_5x8_tr);
+    oled.drawStr(0, 63, "hold +  3x -5  2x save");
+  } else {
+    drawHeader("Settings");
+    oled.setFont(u8g2_font_6x12_tr);
+    int first = constrain(menuIndex - 1, 0, max(0, MENU_N - 4));
+    for (int r = 0; r < 4 && first + r < MENU_N; r++) {
+      int i = first + r, y = 14 + 12 * (r + 1);
+      if (i == menuIndex) { oled.drawBox(0, y - 11, 128, 12); oled.setDrawColor(0); }
+      oled.drawStr(2, y - 2, MENU[i].name);
+      if (MENU[i].kind != K_EXIT) { menuValueText(i, v, sizeof(v)); oled.drawStr(126 - oled.getStrWidth(v), y - 2, v); }
+      oled.setDrawColor(1);
+    }
+  }
+  oled.sendBuffer();
 }
 
 // Brightness for a light reading: straight lines between the calibration points, flat beyond the ends.
@@ -468,9 +635,6 @@ static void upstreamLoop(void *) {
 
 // ---------- OLED ----------
 
-static int page = 0;
-static uint32_t pageAt = 0;
-static uint16_t pageSeconds = 4;  // 0 = pages change only with BOOT or the app
 
 static int pageCount() { return ghomeCount ? 4 : 3; }
 
@@ -539,6 +703,7 @@ static void drawOled() {
     if (aodActive) drawAod();
     return;
   }
+  if (uiMode != UI_PAGES && !pairingActive() && staConfigured) { drawMenu(); return; }
   oled.clearBuffer();
   if (pairingActive()) {
     drawHeader("Pair phone");
@@ -753,6 +918,7 @@ static void fillState(JsonDocument &d) {
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm;
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
   disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
+  disp["aodFrom"] = aodFrom; disp["aodTo"] = aodTo; disp["aodSeconds"] = aodSeconds;
   disp["light"] = (int)lroundf(max(lightAvg, 0.0f)); disp["tof"] = tofOk; disp["distance"] = tofMm;
   JsonArray ca = disp["cal"].to<JsonArray>();
   for (int i = 0; i < calCount; i++) { JsonObject p = ca.add<JsonObject>(); p["light"] = cal[i].light; p["b"] = cal[i].b; }
@@ -1056,7 +1222,8 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 //   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance), screen: true/false,
 //   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
 //   calAdd 1..255 (point at the current light level), calDelete index, calClear: true,
-//   tap (finger on the light sensor = BOOT), aod (always-on display), aodItems (1 time, 2 temp, 4 humidity, 8 alerts, 16 status)
+//   aodFrom/aodTo (minutes of the day, equal = all day), aodSeconds (AOD off after, 0 = stays),
+//   tap (light-sensor gestures), aod (always-on display), aodItems (1 time, 2 temp, 4 humidity, 8 alerts, 16 status)
 static esp_err_t displayHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
   JsonDocument in;
@@ -1076,6 +1243,9 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     if (!in["brightness"].isNull()) { manualBright = constrain(in["brightness"].as<int>(), 1, 255); prefs.putUChar("man_b", manualBright); }
     if (!in["screen"].isNull()) { if (in["screen"].as<bool>()) wakeScreen(); else sleepScreen(); }
     if (!in["tap"].isNull()) { tapEnabled = in["tap"].as<bool>(); prefs.putBool("tap", tapEnabled); }
+    if (!in["aodFrom"].isNull()) { aodFrom = constrain(in["aodFrom"].as<int>(), 0, 1439); prefs.putUShort("aod_from", aodFrom); }
+    if (!in["aodTo"].isNull()) { aodTo = constrain(in["aodTo"].as<int>(), 0, 1439); prefs.putUShort("aod_to", aodTo); }
+    if (!in["aodSeconds"].isNull()) { aodSeconds = constrain(in["aodSeconds"].as<int>(), 0, 3600); prefs.putUShort("aod_s", aodSeconds); aodAt = millis(); }
     if (!in["aodItems"].isNull()) { aodItems = in["aodItems"].as<int>() & 0x1F; prefs.putUChar("aod_items", aodItems); }
     if (!in["aod"].isNull()) {
       aodEnabled = in["aod"].as<bool>();
@@ -1282,6 +1452,9 @@ void setup() {
   tapEnabled = prefs.getBool("tap", tapEnabled);
   aodEnabled = prefs.getBool("aod", aodEnabled);
   aodItems = prefs.getUChar("aod_items", aodItems);
+  aodFrom = prefs.getUShort("aod_from", aodFrom);
+  aodTo = prefs.getUShort("aod_to", aodTo);
+  aodSeconds = prefs.getUShort("aod_s", aodSeconds);
   calCount = min((int)(prefs.getBytesLength("cal") / sizeof(CalPoint)), 20);
   if (calCount) prefs.getBytes("cal", cal, calCount * sizeof(CalPoint));
   uint32_t rgb = prefs.getUInt("led_rgb", 0xFFFFFF);
@@ -1424,30 +1597,44 @@ void loop() {
 
   // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
   static uint32_t lastLight = 0, lastBright = 0;
-  // Sampled every 20 ms. A finger on the sensor makes the reading jump far from the room level
-  // (lightAvg); lifting it again within 1.2 s is a tap. Readings while covered do not move lightAvg,
-  // and a change that lasts over 3 s (room lights switched) becomes the new room level.
-  static bool covered = false;
-  static uint32_t coverStart = 0;
+  // Light-sensor gestures, sampled every 20 ms. A finger on the sensor makes the reading jump far
+  // from the room level (lightAvg). Under 0.7 s it is a tap (taps 0.45 s apart are counted together);
+  // longer is a hold. Readings while covered do not move lightAvg, and a change that lasts longer than
+  // 3 s (room light switched; 60 s while editing a value) becomes the new room level.
+  static bool covered = false, holdFired = false;
+  static uint32_t coverStart = 0, holdRepeatAt = 0, lastRelease = 0;
+  static uint8_t tapCount = 0;
   if (now - lastLight >= 20) {
     lastLight = now;
     int raw = analogRead(PIN_LIGHT);
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
     bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
-    if (c && !covered) { covered = true; coverStart = now; }
+    uint32_t rebase = uiMode == UI_EDIT ? 60000 : 3000;
+    if (c && !covered) { covered = true; coverStart = now; holdFired = false; }
     else if (!c && covered) {
       covered = false;
       uint32_t held = now - coverStart;
-      if (tapEnabled && held >= 40 && held <= 1200) userPress();
-    } else if (c && now - coverStart > 3000) { covered = false; lightAvg = raw; }
+      if (tapEnabled && !holdFired && held >= 40 && held < 700) { tapCount++; lastRelease = now; }
+    } else if (c && covered) {
+      uint32_t held = now - coverStart;
+      if (held > rebase) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
+      else if (tapEnabled && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; onHold(true); }
+      else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
+    }
     if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
+    if (tapCount && !covered && now - lastRelease > 450) { onTaps(min((int)tapCount, 3)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;
     Guard g;
     if (previewBright >= 0 && (int32_t)(now - previewUntil) > 0) previewBright = -1;
-    uint8_t want = previewBright >= 0 ? previewBright : autoBright ? calBrightness(lightAvg) : manualBright;
+    bool editingBright = uiMode == UI_EDIT && menuIndex == 1;
+    uint8_t want = previewBright >= 0 ? previewBright : (autoBright && !editingBright) ? calBrightness(lightAvg) : manualBright;
+    if (aodActive && ((aodSeconds && millis() - aodAt > aodSeconds * 1000UL) || (!aodForced && !aodAllowedNow()))) {
+      aodActive = false;
+      if (oledOk) oled.setPowerSave(1);
+    }
     if (fadeDir) {
       float t = min(1.0f, (millis() - fadeStart) / float(fadeDir > 0 ? FADE_IN_MS : FADE_OUT_MS));
       float e = fadeDir > 0 ? 1 - powf(1 - t, 3) : powf(1 - t, 3);  // ease-out cubic in, ease-in cubic out
@@ -1456,7 +1643,11 @@ void loop() {
       if (t >= 1) {
         if (fadeDir < 0) {
           screenOn = false;
-          aodActive = aodEnabled;
+          menuExit();
+          aodForced = aodForce;
+          aodForce = false;
+          aodActive = aodEnabled && (aodForced || aodAllowedNow());
+          aodAt = millis();
           if (oledOk) { if (aodActive) oled.setContrast(0); else oled.setPowerSave(1); }
           curBright = 0;
         }

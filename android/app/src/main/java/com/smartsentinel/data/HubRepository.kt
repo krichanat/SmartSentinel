@@ -241,6 +241,9 @@ class HubRepository(
             tap = bool("tap") ?: d.tap,
             aod = bool("aod") ?: d.aod,
             aodItems = int("aodItems") ?: d.aodItems,
+            aodFrom = int("aodFrom") ?: d.aodFrom,
+            aodTo = int("aodTo") ?: d.aodTo,
+            aodSeconds = int("aodSeconds") ?: d.aodSeconds,
         )
     }
 

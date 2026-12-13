@@ -197,7 +197,7 @@
         <item quantity="other">%d calibration points</item>
     </plurals>
     <string name="screen_tap">Tap the light sensor</string>
-    <string name="screen_tap_desc">A quick touch turns the screen on, then changes the page (like BOOT)</string>
+    <string name="screen_tap_desc">1 tap = next page, 2 = AOD, 3 = on-screen settings (there: 1 = next, 2 = select, hold = exit)</string>
     <string name="section_aod">Always-on display</string>
     <string name="aod">Always-on display</string>
     <string name="aod_desc">When the screen turns off, keep showing a dim summary</string>
@@ -206,5 +206,15 @@
     <string name="aod_hum">Humidity</string>
     <string name="aod_alerts">Alerts</string>
     <string name="aod_status">Wi-Fi and camera status</string>
+    <string name="aod_hours">Hours</string>
+    <string name="aod_all_day">All day</string>
+    <string name="aod_hours_line">%1$s – %2$s</string>
+    <string name="aod_off_after">Turn off after</string>
+    <string name="aod_stays">Stays on</string>
+    <string name="aod_off_after_hint">Seconds the always-on display stays before the screen goes fully dark. 0 keeps it.</string>
+    <string name="aod_from">AOD from</string>
+    <string name="aod_to">AOD until</string>
+    <string name="aod_hours_hint">Outside these hours the screen turns fully off instead. A double tap still shows AOD.</string>
+    <string name="next">Next</string>
     <string name="err_generic">Pairing failed. Try again.</string>
 </resources>
