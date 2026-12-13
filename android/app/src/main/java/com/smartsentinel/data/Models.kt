@@ -56,6 +56,9 @@ data class Display(
     val seconds: Boolean = false,
     /** Waking from off/AOD shows the main page; false = the page the screen slept on. */
     val wakeToMain: Boolean = true,
+    /** The distance sensor may wake the screen only between these minutes of the day; equal = all day. */
+    val tofFrom: Int = 0,
+    val tofTo: Int = 0,
     val autoBrightness: Boolean = true,
     val brightness: Int = 200,
     val current: Int = 200,

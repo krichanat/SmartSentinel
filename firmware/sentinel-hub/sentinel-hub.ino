@@ -291,15 +291,27 @@ static uint32_t aodAt = 0;
 static bool aodForce = false, aodForced = false;  // unused now: the AOD hours always apply
 
 // Is the always-on display allowed now? Without the time (no internet yet) it always is.
-static bool aodAllowedNow() {
-  if (aodFrom == aodTo) return true;
+// Is now between these minutes of the day? Equal = all day; without the time (no internet yet) always.
+static bool inHours(uint16_t from, uint16_t to) {
+  if (from == to) return true;
   time_t t = time(nullptr);
   if (t < 1700000000) return true;
   struct tm tm;
   localtime_r(&t, &tm);
   int m = tm.tm_hour * 60 + tm.tm_min;
-  return aodFrom < aodTo ? (m >= aodFrom && m < aodTo) : (m >= aodFrom || m < aodTo);
+  return from < to ? (m >= from && m < to) : (m >= from || m < to);
 }
+static bool aodAllowedNow() { return inHours(aodFrom, aodTo); }
+
+// The distance sensor wakes the screen only between these minutes (equal = all day).
+static uint16_t tofFrom = 0, tofTo = 0;
+
+// What woke the screen last (shown in the app's state as display.wakeLog), to find unexpected wakes.
+static const char *wakeSrc = "?";
+static char wakeDetail[24] = "";
+struct WakeLog { uint32_t at; char what[40]; };
+static WakeLog wakeLog[12];
+static int wakeLogN = 0;
 
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
 static uint32_t fadeStart = 0;
@@ -311,6 +323,14 @@ static bool morphSleep();
 
 static void wakeScreen() {
   screenWakeAt = millis();
+  if (!screenOn || aodActive || fadeDir == -1 || morphDir == -1) {
+    memmove(&wakeLog[1], &wakeLog[0], sizeof(WakeLog) * 11);
+    wakeLog[0].at = time(nullptr) > 1700000000 ? (uint32_t)time(nullptr) : millis() / 1000;
+    snprintf(wakeLog[0].what, sizeof(wakeLog[0].what), "%s %s", wakeSrc, wakeDetail);
+    wakeLogN = min(wakeLogN + 1, 12);
+  }
+  wakeSrc = "?";
+  wakeDetail[0] = 0;
   if (!screenOn && wakeToMain && page != 0) { page = 0; pageAt = millis(); }
   if (morphWake()) return;
   if (screenOn && fadeDir != -1) return;
@@ -474,7 +494,7 @@ static void onHold(bool first) {
   else if (uiMode == UI_MENU && first) menuExit();
 }
 
-static void userPress() { onTaps(1); }
+static void userPress() { wakeSrc = "boot"; onTaps(1); }
 
 static void drawHeader(const char *title);
 
@@ -539,7 +559,7 @@ static void updateAlert(uint8_t bit, bool cond, const char *type, float value) {
   bool was = activeAlerts & bit;
   if (cond == was) return;
   if (cond) activeAlerts |= bit; else activeAlerts &= ~bit;
-  if (cond) wakeScreen();
+  if (cond) { wakeSrc = "alert"; strlcpy(wakeDetail, type, sizeof(wakeDetail)); wakeScreen(); }
   addEvent(type, cond, value);
 }
 
@@ -1103,7 +1123,7 @@ static void drawOled() {
   if (!oledOk) return;
   Guard g;
   if (morphDir) return;  // the morph draws its own frames
-  if (pairingActive() || !staConfigured) wakeScreen();  // codes and setup info are always shown
+  if (pairingActive() || !staConfigured) { wakeSrc = pairingActive() ? "pairing" : "setup"; wakeScreen(); }  // codes and setup info are always shown
   if (!screenOn) {
     if (aodActive) drawAod();
     return;
@@ -1302,6 +1322,9 @@ static void fillState(JsonDocument &d) {
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain;
+  disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo;
+  JsonArray wl = disp["wakeLog"].to<JsonArray>();
+  for (int i = 0; i < wakeLogN; i++) { JsonObject e = wl.add<JsonObject>(); e["at"] = wakeLog[i].at; e["what"] = wakeLog[i].what; }
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
   disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
   disp["aodFrom"] = aodFrom; disp["aodTo"] = aodTo; disp["aodSeconds"] = aodSeconds;
@@ -1613,6 +1636,7 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 // POST /api/display: any of
 //   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
 //   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance),
+//   tofFrom/tofTo (minutes of the day the distance sensor may wake the screen, equal = all day),
 //   wakeToMain (waking shows the main page), seconds (clock seconds), weather (on/off), wxAuto (place from the public IP),
 //   wxLat + wxLon + wxPlace (chosen place, turns wxAuto off), wxRefresh: true,
 //   handOffSeconds 0..30 (hand held in front of the ToF turns the screen off, 0 = never), screen: true/false,
@@ -1630,10 +1654,12 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     prefs.putUShort("page_s", pageSeconds);
     pageAt = millis();
   }
-  if (in["next"] | false) { nextPage(); Guard g; wakeScreen(); }
+  if (in["next"] | false) { nextPage(); Guard g; wakeSrc = "app"; wakeScreen(); }
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
+    if (!in["tofFrom"].isNull()) { tofFrom = constrain(in["tofFrom"].as<int>(), 0, 1439); prefs.putUShort("tof_from", tofFrom); }
+    if (!in["tofTo"].isNull()) { tofTo = constrain(in["tofTo"].as<int>(), 0, 1439); prefs.putUShort("tof_to", tofTo); }
     if (!in["wakeToMain"].isNull()) { wakeToMain = in["wakeToMain"].as<bool>(); prefs.putBool("wake_main", wakeToMain); }
     if (!in["seconds"].isNull()) { setSeconds(in["seconds"].as<bool>()); prefs.putBool("secs", showSeconds); }
     if (!in["weather"].isNull()) { wxOn = in["weather"].as<bool>(); prefs.putBool("wx_on", wxOn); wxRefresh = true; }
@@ -1651,7 +1677,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
     if (!in["brightness"].isNull()) { manualBright = constrain(in["brightness"].as<int>(), 1, 255); prefs.putUChar("man_b", manualBright); }
-    if (!in["screen"].isNull()) { if (in["screen"].as<bool>()) wakeScreen(); else sleepScreen(); }
+    if (!in["screen"].isNull()) { if (in["screen"].as<bool>()) { wakeSrc = "app"; wakeScreen(); } else sleepScreen(); }
     if (!in["tap"].isNull()) { tapEnabled = in["tap"].as<bool>(); prefs.putBool("tap", tapEnabled); }
     if (!in["aodFrom"].isNull()) { aodFrom = constrain(in["aodFrom"].as<int>(), 0, 1439); prefs.putUShort("aod_from", aodFrom); }
     if (!in["aodTo"].isNull()) { aodTo = constrain(in["aodTo"].as<int>(), 0, 1439); prefs.putUShort("aod_to", aodTo); }
@@ -1669,7 +1695,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
       int p = in["preview"].as<int>();
       previewBright = p < 0 ? -1 : constrain(p, 1, 255);
       previewUntil = millis() + 20000;
-      if (previewBright >= 0) wakeScreen();
+      if (previewBright >= 0) { wakeSrc = "app"; wakeScreen(); }
     }
     if (!in["calClear"].isNull() && in["calClear"].as<bool>()) { calCount = 0; saveCal(); }
     if (!in["calDelete"].isNull()) {
@@ -1933,6 +1959,8 @@ void setup() {
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   showSeconds = prefs.getBool("secs", showSeconds);
   wakeToMain = prefs.getBool("wake_main", wakeToMain);
+  tofFrom = prefs.getUShort("tof_from", tofFrom);
+  tofTo = prefs.getUShort("tof_to", tofTo);
   wxOn = prefs.getBool("wx_on", wxOn);
   wxAuto = prefs.getBool("wx_auto", wxAuto);
   if (!wxAuto) {
@@ -2002,7 +2030,7 @@ void setup() {
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
   ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
-  ArduinoOTA.onStart([] { Guard g; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
+  ArduinoOTA.onStart([] { Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
   ArduinoOTA.begin();
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
 
@@ -2073,7 +2101,7 @@ void loop() {
     }
   }
 
-  // ToF: two readings in a row closer than wakeMm wake the screen (one stray reading does not);
+  // ToF: three strong readings in a row closer than wakeMm wake the screen (stray ones do not);
 // a hand held there for handOffSeconds turns it off.
   static uint32_t lastTof = 0;
   static uint8_t nearCount = 0;
@@ -2084,7 +2112,10 @@ void loop() {
       int mm = tofDev.readRangeContinuousMillimeters();
       bool valid = !tofDev.timeoutOccurred() && ((tofDev.readReg(0x14) >> 3) & 0x0F) == 11 && mm < 8000;
       tofMm = valid ? mm : -1;
-      bool near = valid && mm < wakeMm;
+      // Weak echoes (signal under 0.5 MCPS) give phantom short ranges now and then with nothing there;
+      // a hand 10 cm away returns several MCPS.
+      float sig = valid ? tofDev.readReg16Bit(0x14 + 6) / 128.0f : 0;
+      bool near = valid && mm < wakeMm && sig >= 0.5f;
       nearCount = near ? min(nearCount + 1, 10) : 0;
       // A hand that stays near (gaps under 0.3 s allowed) for handOffSeconds turns a screen that was
       // already on when it arrived off; it must then go away before the sensor can wake the screen again.
@@ -2103,7 +2134,11 @@ void loop() {
         handLatch = true;
         Serial.println("[tof] hand held: screen off");
         goAod();
-      } else if (nearCount >= 2) wakeScreen();
+      } else if (nearCount >= 3 && (screenOn || inHours(tofFrom, tofTo))) {
+        wakeSrc = "tof";
+        snprintf(wakeDetail, sizeof(wakeDetail), "%dmm sig%.1f", mm, sig);
+        wakeScreen();
+      }
     }
   }
 
@@ -2131,11 +2166,11 @@ void loop() {
     } else if (c && covered) {
       uint32_t held = now - coverStart;
       if (held > rebase) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
-      else if (tapEnabled && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; onHold(true); }
+      else if (tapEnabled && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; wakeSrc = "light-hold"; snprintf(wakeDetail, sizeof(wakeDetail), "raw%d avg%d", raw, (int)lightAvg); onHold(true); }
       else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
     }
     if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
-    if (tapCount && !covered && now - lastRelease > 450) { onTaps(min((int)tapCount, 3)); tapCount = 0; }
+    if (tapCount && !covered && now - lastRelease > 450) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 3)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;

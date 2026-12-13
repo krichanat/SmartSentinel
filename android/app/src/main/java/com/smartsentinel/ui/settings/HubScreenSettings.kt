@@ -75,23 +75,27 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display, w: Weather) {
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        HubToggle(0, 9, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        HubToggle(0, 10, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        HubItem(1, 9, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        HubItem(1, 10, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        HubItem(2, 9, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        HubItem(2, 10, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        HubItem(3, 9, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
+        HubItem(3, 10, Icons.Filled.Schedule, stringResource(R.string.tof_hours),
+            if (!d.tof) stringResource(R.string.screen_wake_no_tof)
+            else if (d.tofFrom == d.tofTo) stringResource(R.string.tof_hours_all)
+            else stringResource(R.string.aod_hours_line, hhmm(d.tofFrom), hhmm(d.tofTo)), enabled = d.tof) { editing = "tofHours" }
+        HubItem(4, 10, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
             else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
             else stringResource(R.string.screen_hand_desc, d.handOffSeconds), enabled = d.tof) { editing = "hand" }
-        HubToggle(4, 9, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
-        HubToggle(5, 9, Icons.Filled.Home, stringResource(R.string.wake_to_main),
+        HubToggle(5, 10, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
+        HubToggle(6, 10, Icons.Filled.Home, stringResource(R.string.wake_to_main),
             stringResource(if (d.wakeToMain) R.string.wake_to_main_on else R.string.wake_to_main_off), d.wakeToMain) { vm.display("wakeToMain" to it) }
-        HubToggle(6, 9, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
-        HubItem(7, 9, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        HubToggle(7, 10, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        HubItem(8, 10, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        HubItem(8, 9, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        HubItem(9, 10, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
     }
 
     WeatherSection(vm, w)
@@ -159,7 +163,9 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display, w: Weather) {
             stringResource(R.string.unit_cm), { editing = null }) { vm.display("wakeMm" to it * 10); editing = null }
         "aodSeconds" -> NumberDialog(stringResource(R.string.aod_off_after), stringResource(R.string.aod_off_after_hint), d.aodSeconds, 0..3600,
             stringResource(R.string.unit_s), { editing = null }) { vm.display("aodSeconds" to it); editing = null }
-        "aodHours" -> AodHoursDialog(d.aodFrom, d.aodTo, { editing = null }) { from, to -> vm.display("aodFrom" to from, "aodTo" to to); editing = null }
+        "tofHours" -> HoursDialog(d.tofFrom, d.tofTo, R.string.tof_from, R.string.tof_to, R.string.tof_hours_hint, R.string.tof_hours_all,
+            { editing = null }) { from, to -> vm.display("tofFrom" to from, "tofTo" to to); editing = null }
+        "aodHours" -> HoursDialog(d.aodFrom, d.aodTo, R.string.aod_from, R.string.aod_to, R.string.aod_hours_hint, R.string.aod_all_day, { editing = null }) { from, to -> vm.display("aodFrom" to from, "aodTo" to to); editing = null }
         "page" -> NumberDialog(stringResource(R.string.screen_page), stringResource(R.string.screen_interval_desc), d.pageSeconds, 0..300,
             stringResource(R.string.unit_s), { editing = null }) { vm.display("pageSeconds" to it); editing = null }
     }
@@ -193,19 +199,19 @@ internal fun HubToggle(index: Int, count: Int, icon: ImageVector, title: String,
     ) { Text(title) }
 }
 
-/** AOD hours: two Material time pickers (start, end); the same time for both means all day. */
+/** A range of hours (AOD, distance-sensor wake): two Material time pickers (start, end); the same time for both means all day. */
 @Composable
-private fun AodHoursDialog(from: Int, to: Int, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+private fun HoursDialog(from: Int, to: Int, fromTitle: Int, toTitle: Int, hint: Int, allDay: Int, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
     var step by rememberSaveable { mutableStateOf(0) }
     var start by rememberSaveable { mutableStateOf(from) }
     val init = if (step == 0) from else to
     val picker = rememberTimePickerState(initialHour = init / 60, initialMinute = init % 60, is24Hour = true)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (step == 0) R.string.aod_from else R.string.aod_to)) },
+        title = { Text(stringResource(if (step == 0) fromTitle else toTitle)) },
         text = {
             Column {
-                Text(stringResource(R.string.aod_hours_hint))
+                Text(stringResource(hint))
                 androidx.compose.runtime.key(step) { TimePicker(state = picker, modifier = Modifier.padding(top = 16.dp)) }
             }
         },
@@ -217,7 +223,7 @@ private fun AodHoursDialog(from: Int, to: Int, onDismiss: () -> Unit, onSave: (I
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { onSave(0, 0) }) { Text(stringResource(R.string.aod_all_day)) }
+                TextButton(onClick = { onSave(0, 0) }) { Text(stringResource(allDay)) }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
             }
         },

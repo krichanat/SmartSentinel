@@ -245,5 +245,10 @@
     <string name="wake_to_main">เปิดจอแล้วกลับหน้าหลัก</string>
     <string name="wake_to_main_on">เปิดจอขึ้นมาใหม่จะกลับไปที่หน้าหลัก</string>
     <string name="wake_to_main_off">เปิดจอขึ้นมาใหม่จะอยู่หน้าเดิมที่ปิดไป</string>
+    <string name="tof_hours">ToF เปิดจอได้ช่วงเวลา</string>
+    <string name="tof_hours_all">ทั้งวันทั้งคืน</string>
+    <string name="tof_from">ToF เปิดจอได้ตั้งแต่</string>
+    <string name="tof_to">ToF เปิดจอได้ถึง</string>
+    <string name="tof_hours_hint">จำกัดแค่การเปิดจอเท่านั้น นอกช่วงเวลานี้ยื่นมือเข้าใกล้จอจะไม่ติด ส่วนการชูมือค้างเพื่อปิดจอยังใช้ได้ตามปกติ</string>
     <string name="err_generic">จับคู่ไม่สำเร็จ ลองใหม่อีกครั้ง</string>
 </resources>
