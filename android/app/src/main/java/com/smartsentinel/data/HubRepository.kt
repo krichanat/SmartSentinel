@@ -1,6 +1,7 @@
 package com.smartsentinel.data
 
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonObject
@@ -215,10 +216,21 @@ class HubRepository(
 
     suspend fun setDisplay(fields: JsonObject): String? {
         if (settings.value.demo) {
-            _state.update { st -> st?.copy(display = demoDisplay(st.display, fields)) }
+            _state.update { st ->
+                st?.copy(display = demoDisplay(st.display, fields), weather = demoWeather(st.weather, fields))
+            }
             return null
         }
         return act { it.setDisplay(fields) }
+    }
+
+    private fun demoWeather(w: Weather, f: JsonObject): Weather {
+        val p = { k: String -> f[k]?.jsonPrimitive }
+        val lat = p("wxLat")?.doubleOrNull
+        val lon = p("wxLon")?.doubleOrNull
+        return if (lat != null && lon != null) w.copy(auto = false, lat = lat, lon = lon, place = p("wxPlace")?.content ?: "")
+        else w.copy(on = p("weather")?.booleanOrNull ?: w.on, auto = p("wxAuto")?.booleanOrNull ?: w.auto,
+            place = if (p("wxAuto")?.booleanOrNull == true) "Bangkok" else w.place)
     }
 
     /** What the hub would do with [f], for demo mode. */
@@ -236,6 +248,7 @@ class HubRepository(
             sleepSeconds = int("sleepSeconds") ?: d.sleepSeconds,
             wakeMm = int("wakeMm") ?: d.wakeMm,
             handOffSeconds = int("handOffSeconds") ?: d.handOffSeconds,
+            seconds = bool("seconds") ?: d.seconds,
             autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
             brightness = int("brightness") ?: d.brightness,
             cal = cal,

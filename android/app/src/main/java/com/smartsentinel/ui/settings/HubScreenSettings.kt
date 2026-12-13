@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.smartsentinel.R
 import com.smartsentinel.data.Display
+import com.smartsentinel.data.Weather
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.SectionHeader
 import kotlinx.coroutines.delay
@@ -67,27 +68,30 @@ private fun pct(b: Int) = (b * 100 + 127) / 255
  * and brightness (manual, or automatic from the light sensor through up to 20 calibration points).
  */
 @Composable
-fun HubScreenSection(vm: SentinelViewModel, d: Display) {
+fun HubScreenSection(vm: SentinelViewModel, d: Display, w: Weather) {
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var calibrating by rememberSaveable { mutableStateOf(false) }
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        Toggle(0, 7, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        HubToggle(0, 8, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        Item(1, 7, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        HubItem(1, 8, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        Item(2, 7, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        HubItem(2, 8, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        Item(3, 7, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
+        HubItem(3, 8, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
             else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
             else stringResource(R.string.screen_hand_desc, d.handOffSeconds), enabled = d.tof) { editing = "hand" }
-        Toggle(4, 7, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
-        Item(5, 7, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        HubToggle(4, 8, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
+        HubToggle(5, 8, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        HubItem(6, 8, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        Item(6, 7, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        HubItem(7, 8, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
     }
+
+    WeatherSection(vm, w)
 
     SectionHeader(stringResource(R.string.section_aod))
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -99,11 +103,11 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
             Display.AOD_STATUS to R.string.aod_status,
         )
         val count = 3 + items.size
-        Toggle(0, count, Icons.Filled.AccessTime, stringResource(R.string.aod), stringResource(R.string.aod_desc), d.aod) { vm.display("aod" to it) }
-        Item(1, count, Icons.Filled.Schedule, stringResource(R.string.aod_hours),
+        HubToggle(0, count, Icons.Filled.AccessTime, stringResource(R.string.aod), stringResource(R.string.aod_desc), d.aod) { vm.display("aod" to it) }
+        HubItem(1, count, Icons.Filled.Schedule, stringResource(R.string.aod_hours),
             if (d.aodFrom == d.aodTo) stringResource(R.string.aod_all_day) else stringResource(R.string.aod_hours_line, hhmm(d.aodFrom), hhmm(d.aodTo)),
             enabled = d.aod) { editing = "aodHours" }
-        Item(2, count, Icons.Filled.Timer, stringResource(R.string.aod_off_after),
+        HubItem(2, count, Icons.Filled.Timer, stringResource(R.string.aod_off_after),
             if (d.aodSeconds == 0) stringResource(R.string.aod_stays) else stringResource(R.string.screen_after_s, d.aodSeconds),
             enabled = d.aod) { editing = "aodSeconds" }
         items.forEachIndexed { j, (bit, label) ->
@@ -122,10 +126,10 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
 
     SectionHeader(stringResource(R.string.section_brightness))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        Toggle(0, 2, Icons.Filled.BrightnessAuto, stringResource(R.string.auto_brightness),
+        HubToggle(0, 2, Icons.Filled.BrightnessAuto, stringResource(R.string.auto_brightness),
             if (d.cal.isEmpty()) stringResource(R.string.auto_brightness_uncal)
             else pluralStringResource(R.plurals.auto_brightness_points, d.cal.size, d.cal.size), d.autoBrightness) { vm.display("autoBrightness" to it) }
-        Item(1, 2, Icons.Filled.Tune, stringResource(R.string.calibrate), stringResource(R.string.calibrate_desc, d.light)) { calibrating = true }
+        HubItem(1, 2, Icons.Filled.Tune, stringResource(R.string.calibrate), stringResource(R.string.calibrate_desc, d.light)) { calibrating = true }
     }
     if (!d.autoBrightness || d.cal.isEmpty()) {
         var manual by remember(d.brightness) { mutableFloatStateOf(d.brightness.toFloat()) }
@@ -162,7 +166,7 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display) {
 private fun hhmm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
 
 @Composable
-private fun Item(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun HubItem(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, enabled: Boolean = true, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
         enabled = enabled,
@@ -174,7 +178,7 @@ private fun Item(index: Int, count: Int, icon: ImageVector, title: String, suppo
 }
 
 @Composable
-private fun Toggle(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun HubToggle(index: Int, count: Int, icon: ImageVector, title: String, supporting: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     SegmentedListItem(
         checked = checked,
         onCheckedChange = onChange,

@@ -27,6 +27,8 @@
 #include <driver/gpio.h>
 #include <VL53L0X.h>
 #include <ArduinoOTA.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <esp_timer.h>
 #include <ArduinoJson.h>
 #include <esp_http_server.h>
@@ -40,7 +42,8 @@ static const char *FW_VERSION = "1.0.0";
 // Types used by the main page <-> AOD morph (declared first: the Arduino builder puts function
 // prototypes above the first function).
 struct Box { float x, y, w, h; };
-struct Sprite { int16_t x, y, w, h; uint8_t px[72 * 28]; };
+struct Sprite { int16_t x, y, w, h; uint8_t px[100 * 28]; };
+static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};  // ordered dither
 static int8_t morphDir = 0;  // -1 main -> AOD, +1 AOD -> main
 
 // ---------- pins ----------
@@ -244,6 +247,27 @@ static uint32_t screenWakeAt = 0;
 static uint16_t sleepSeconds = 60; // 0 = never sleeps
 static uint16_t wakeMm = 100;      // ToF closer than this (10 cm) wakes the screen
 static uint8_t handOffSeconds = 2; // a hand held that close this long turns the screen off (0 = never)
+static bool showSeconds = false;   // seconds after the clock on the main page
+static uint32_t secAnimAt = 0;     // start of the seconds slide-in/out
+static const uint16_t SEC_ANIM_MS = 450;
+
+// Weather from Open-Meteo (no key). Place: found from the home's public IP (wxAuto) or chosen in the app.
+static bool wxOn = true, wxAuto = true;
+static float wxLat = NAN, wxLon = NAN;
+static char wxPlace[48] = "";
+static float wxTemp = NAN;
+static int wxCode = -1;
+static bool wxDay = true;
+static uint32_t wxAt = 0;
+static volatile bool wxRefresh = true;
+static float wxRh = NAN, wxHi = NAN, wxLo = NAN;  // now: humidity; today: high / low
+static const int WX_HOURS = 16;                   // hourly forecast from the current hour
+static int wxHN = 0;
+static time_t wxHourStart = 0;                    // unix time of the first hourly entry
+static float wxHTemp[WX_HOURS];
+static uint8_t wxHRh[WX_HOURS];
+static int16_t wxHCode[WX_HOURS];
+static bool wxHDay[WX_HOURS];
 static bool autoBright = true;
 static uint8_t manualBright = 200; // 1..255, used when auto is off or not calibrated
 static uint8_t curBright = 0;
@@ -263,7 +287,7 @@ static uint32_t wokeFromOffAt = 0; // when the screen last came on from off/AOD
 static uint16_t aodFrom = 0, aodTo = 0; // AOD allowed between these minutes of the day (equal = all day)
 static uint16_t aodSeconds = 0;    // AOD switches the panel off after this long (0 = stays)
 static uint32_t aodAt = 0;
-static bool aodForce = false, aodForced = false;  // a double tap asks for AOD outside its hours
+static bool aodForce = false, aodForced = false;  // unused now: the AOD hours always apply
 
 // Is the always-on display allowed now? Without the time (no internet yet) it always is.
 static bool aodAllowedNow() {
@@ -332,6 +356,7 @@ static const MenuItem MENU[] = {
   {"AOD off", K_NUM, 0, 3600, "s"},
   {"Alert light", K_BOOL, 0, 1, ""},
   {"Hand off", K_NUM, 0, 30, "s"},
+  {"Seconds", K_BOOL, 0, 1, ""},
   {"Back", K_EXIT, 0, 0, ""},
 };
 static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
@@ -348,6 +373,7 @@ static int menuGet(int i) {
     case 7: return aodSeconds;
     case 8: return thr.light;
     case 9: return handOffSeconds;
+    case 10: return showSeconds;
   }
   return 0;
 }
@@ -365,6 +391,7 @@ static void menuSet(int i, int v) {
     case 7: aodSeconds = v; break;
     case 8: thr.light = v; break;
     case 9: handOffSeconds = v; break;
+    case 10: setSeconds(v); break;
   }
 }
 
@@ -380,6 +407,7 @@ static void menuSave(int i) {
     case 7: prefs.putUShort("aod_s", aodSeconds); break;
     case 8: prefs.putBool("t_light", thr.light); break;
     case 9: prefs.putUChar("hand_s", handOffSeconds); break;
+    case 10: prefs.putBool("secs", showSeconds); break;
   }
 }
 
@@ -399,10 +427,9 @@ static void menuExit() {
   pageAt = millis();
 }
 
-// Double tap on a page: fade to the always-on display (or off, if AOD is switched off).
+// Double tap on a page: fade to the always-on display (or fully off when AOD is off or outside its hours).
 static void goAod() {
   menuExit();
-  aodForce = true;
   sleepScreen();
 }
 
@@ -675,16 +702,126 @@ static void drawHeader(const char *title) {
 // ---------- main page and always-on display content, drawable in parts ----------
 enum { M_HEAD = 1, M_LABELS = 2, M_T = 4, M_H = 8, M_CLOCK = 16 };
 
-// Main page: clock in the middle, temperature bottom-left, humidity bottom-right.
+// How far the seconds are shown, 0..1 (eased), and whether that is still moving.
+static float secShown() {
+  float p = min(1.0f, (millis() - secAnimAt) / (float)SEC_ANIM_MS);
+  float e = easeStandard(p);
+  return showSeconds ? e : 1 - e;
+}
+static bool secAnimating() { return millis() - secAnimAt < SEC_ANIM_MS; }
+
+// Turns the seconds on/off; reversing mid-way continues from where the animation is.
+static void setSeconds(bool on) {
+  if (on == showSeconds) return;
+  float v = secShown();  // current amount shown
+  showSeconds = on;
+  float want = on ? v : 1 - v, lo = 0, hi = 1;  // find p with easeStandard(p) = want
+  for (int i = 0; i < 16; i++) { float m = (lo + hi) / 2; if (easeStandard(m) < want) lo = m; else hi = m; }
+  secAnimAt = millis() - (uint32_t)(lo * SEC_ANIM_MS);
+}
+
+// Open Iconic weather glyph for a WMO weather code: @ cloud, A sun+cloud, B moon, C rain, E sun.
+static char wxGlyph(int c, bool day) {
+  if (c <= 1) return day ? 'E' : 'B';
+  if (c == 2) return day ? 'A' : 'B';
+  if (c == 3 || c == 45 || c == 48 || (c >= 71 && c <= 77) || c == 85 || c == 86) return '@';
+  return 'C';
+}
+
+static bool wxFresh() { return !isnan(wxTemp) && wxAt && millis() - wxAt < 3 * 3600000UL; }
+
+static const char *wxShortName(int c) {
+  if (c <= 1) return "Clear";
+  if (c == 2) return "Partly cloudy";
+  if (c == 3) return "Cloudy";
+  if (c == 45 || c == 48) return "Fog";
+  if (c >= 51 && c <= 57) return "Drizzle";
+  if (c >= 61 && c <= 67) return "Rain";
+  if ((c >= 71 && c <= 77) || c == 85 || c == 86) return "Snow";
+  if (c >= 80 && c <= 82) return "Showers";
+  if (c >= 95) return "Thunderstorm";
+  return "";
+}
+
+static void drawHeader(const char *title);
+
+// Weather page: now (big icon, temperature, condition, today's high/low, humidity) and the forecast
+// in 3, 6, 9 and 12 hours (icon, temperature, humidity) in four columns.
+static void drawWeatherPage() {
+  bool ascii = true;
+  for (const char *c = wxPlace; *c; c++) if ((uint8_t)*c > 126) ascii = false;
+  drawHeader(wxPlace[0] && ascii ? wxPlace : "Weather");
+  char s[24];
+  if (!wxOn || !wxFresh()) {
+    oled.setFont(u8g2_font_6x12_tr);
+    const char *m = !wxOn ? "Weather is off" : WiFi.status() == WL_CONNECTED ? "Getting weather..." : "No internet";
+    oled.drawStr((128 - oled.getStrWidth(m)) / 2, 40, m);
+    return;
+  }
+  // now
+  oled.setFont(u8g2_font_open_iconic_weather_2x_t);
+  oled.drawGlyph(0, 34, wxGlyph(wxCode, wxDay));
+  oled.setFont(u8g2_font_logisoso16_tf);
+  snprintf(s, sizeof(s), "%.0f\xB0", wxTemp);
+  oled.drawStr(20, 34, s);
+  int x = 22 + oled.getStrWidth(s) + 4;
+  oled.setFont(u8g2_font_5x8_tf);
+  oled.drawStr(x, 24, wxShortName(wxCode));
+  s[0] = 0;
+  if (!isnan(wxHi)) snprintf(s, sizeof(s), "%.0f\xB0/%.0f\xB0 ", wxHi, wxLo);
+  if (!isnan(wxRh)) snprintf(s + strlen(s), sizeof(s) - strlen(s), "%.0f%%", wxRh);
+  oled.drawStr(x, 33, s);
+  for (int xx = 0; xx < 128; xx += 2) oled.drawPixel(xx, 37);  // dotted divider
+  // forecast columns
+  time_t now = time(nullptr);
+  int base = now > 1700000000 && wxHourStart ? (int)((now - wxHourStart) / 3600) : 0;
+  for (int c = 0; c < 4; c++) {
+    int hrs = 3 * (c + 1), k = base + hrs, cx = c * 32;
+    oled.setFont(u8g2_font_5x8_tf);
+    snprintf(s, sizeof(s), "+%dh", hrs);
+    oled.drawStr(cx + (32 - oled.getStrWidth(s)) / 2, 46, s);
+    if (k < 0 || k >= wxHN || isnan(wxHTemp[k])) { oled.drawStr(cx + 11, 56, "--"); continue; }
+    snprintf(s, sizeof(s), "%.0f\xB0", wxHTemp[k]);
+    int w = 9 + oled.getStrWidth(s), x0 = cx + (32 - w) / 2;
+    oled.drawStr(x0 + 9, 56, s);
+    snprintf(s, sizeof(s), "%d%%", wxHRh[k]);
+    oled.drawStr(cx + (32 - oled.getStrWidth(s)) / 2, 64, s);
+    oled.setFont(u8g2_font_open_iconic_weather_1x_t);
+    oled.drawGlyph(x0, 56, wxGlyph(wxHCode[k], wxHDay[k]));
+  }
+}
+
+// Main page: clock in the middle, temperature bottom-left, weather bottom-middle, humidity bottom-right.
 static void mainContent(uint8_t parts) {
   char s[16];
   if (parts & M_HEAD) drawHeader("Smart Sentinel");
   if (parts & M_CLOCK) {
+    // HH:MM slides left as ":SS" slides in from the right and dissolves in (and back out).
+    char hm[8] = "--:--", sec[6] = ":--";
     time_t t = time(nullptr);
-    if (t > 1700000000) { struct tm tm; localtime_r(&t, &tm); snprintf(s, sizeof(s), "%02d:%02d", tm.tm_hour, tm.tm_min); }
-    else strcpy(s, "--:--");
+    if (t > 1700000000) {
+      struct tm tm;
+      localtime_r(&t, &tm);
+      snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
+      snprintf(sec, sizeof(sec), ":%02d", tm.tm_sec);
+    }
     oled.setFont(u8g2_font_logisoso22_tn);
-    oled.drawStr((128 - oled.getStrWidth(s)) / 2, 40, s);
+    float v = secShown();
+    int wHM = oled.getStrWidth(hm), wS = oled.getStrWidth(":00");
+    float x0 = (128 - wHM) / 2.0f, x1 = (128 - wHM - wS) / 2.0f;
+    int x = lroundf(x0 + (x1 - x0) * v);
+    oled.drawStr(x, 40, hm);
+    if (v > 0.02f) {
+      int sx = x + wHM + lroundf((1 - v) * 12);
+      oled.drawStr(sx, 40, sec);
+      if (v < 0.98f) {
+        int L = lroundf(v * 16);
+        uint8_t *b = oled.getBufferPtr();
+        for (int y = 16; y < 42; y++)
+          for (int xx = max(sx, 0); xx < min(sx + wS + 2, 128); xx++)
+            if (BAYER[y & 3][xx & 3] >= L) b[(y >> 3) * 128 + xx] &= ~(1 << (y & 7));
+      }
+    }
   }
   oled.setFont(u8g2_font_6x12_tf);
   int pctW = oled.getStrWidth("%"), degW = oled.getUTF8Width("\xC2\xB0""C");
@@ -700,6 +837,13 @@ static void mainContent(uint8_t parts) {
     oled.setFont(u8g2_font_6x12_tf);
     oled.drawUTF8(tW + 2, 55, "\xC2\xB0""C");
     oled.drawStr(127 - pctW, 55, "%");
+    if (wxOn && wxFresh()) {
+      snprintf(s, sizeof(s), "%.0f\xB0", wxTemp);
+      int w = 9 + oled.getStrWidth(s), x = 64 - w / 2 + 3;
+      oled.drawStr(x + 9, 62, s);
+      oled.setFont(u8g2_font_open_iconic_weather_1x_t);
+      oled.drawGlyph(x, 61, wxGlyph(wxCode, wxDay));
+    }
   }
   (void)degW;
 }
@@ -782,7 +926,6 @@ static Sprite sprT, sprH, sprC;
 static Box dstT, dstH;
 static bool hasDstT, hasDstH, hasDstC;
 static Box dstC;
-static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
 static float easeStandard(float x) {
   if (x <= 0) return 0;
@@ -813,7 +956,7 @@ static void captureSprite(Sprite &sp) {
   const uint8_t *b = oled.getBufferPtr();
   int x0, y0, x1, y1;
   if (!bufBounds(b, x0, y0, x1, y1)) { sp.w = 0; return; }
-  sp.x = x0; sp.y = y0; sp.w = min(x1 - x0 + 1, 72); sp.h = min(y1 - y0 + 1, 28);
+  sp.x = x0; sp.y = y0; sp.w = min(x1 - x0 + 1, 100); sp.h = min(y1 - y0 + 1, 28);
   for (int y = 0; y < sp.h; y++)
     for (int x = 0; x < sp.w; x++) sp.px[y * sp.w + x] = bufPixel(b, x0 + x, y0 + y);
 }
@@ -993,17 +1136,9 @@ static void drawOled() {
       case 0:
         mainContent(M_HEAD | M_LABELS | M_T | M_H | M_CLOCK);
         break;
-      case 1: {
-        drawHeader("Devices");
-        oled.setFont(u8g2_font_6x12_tr);
-        for (int i = 0; i < OUTPUT_COUNT; i++) {
-          snprintf(s, sizeof(s), "%-15.15s %s", outputs[i].name, outputs[i].on ? "ON" : "off");
-          oled.drawStr(0, 26 + i * 12, s);
-        }
-        snprintf(s, sizeof(s), "Camera          %s", camOnline ? "ON" : "off");
-        oled.drawStr(0, 26 + OUTPUT_COUNT * 12, s);
+      case 1:
+        drawWeatherPage();
         break;
-      }
       case 2: {
         drawHeader("Network");
         oled.setFont(u8g2_font_5x8_tr);
@@ -1158,13 +1293,20 @@ static void fillState(JsonDocument &d) {
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
-  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds;
+  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds;
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
   disp["tap"] = tapEnabled; disp["aod"] = aodEnabled; disp["aodItems"] = aodItems; disp["aodActive"] = aodActive;
   disp["aodFrom"] = aodFrom; disp["aodTo"] = aodTo; disp["aodSeconds"] = aodSeconds;
   disp["light"] = (int)lroundf(max(lightAvg, 0.0f)); disp["tof"] = tofOk; disp["distance"] = tofMm;
   JsonArray ca = disp["cal"].to<JsonArray>();
   for (int i = 0; i < calCount; i++) { JsonObject p = ca.add<JsonObject>(); p["light"] = cal[i].light; p["b"] = cal[i].b; }
+  JsonObject wx = d["weather"].to<JsonObject>();
+  wx["on"] = wxOn; wx["auto"] = wxAuto; wx["place"] = wxPlace;
+  if (!isnan(wxLat)) { wx["lat"] = wxLat; wx["lon"] = wxLon; }
+  if (wxFresh()) {
+    wx["temp"] = wxTemp; wx["code"] = wxCode; wx["day"] = wxDay; wx["age"] = (millis() - wxAt) / 1000;
+    wx["rh"] = wxRh; wx["hi"] = wxHi; wx["lo"] = wxLo;
+  }
   JsonObject w = d["wifi"].to<JsonObject>();
   w["ssid"] = staSsid;
   w["connected"] = WiFi.status() == WL_CONNECTED;
@@ -1463,6 +1605,8 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 // POST /api/display: any of
 //   pageSeconds 0..300 (0 = BOOT or the app only), next: true (next page now),
 //   sleepSeconds 0..3600 (0 = never), wakeMm 20..1000 (ToF wake distance),
+//   seconds (clock seconds), weather (on/off), wxAuto (place from the public IP),
+//   wxLat + wxLon + wxPlace (chosen place, turns wxAuto off), wxRefresh: true,
 //   handOffSeconds 0..30 (hand held in front of the ToF turns the screen off, 0 = never), screen: true/false,
 //   autoBrightness, brightness 1..255 (manual), preview 1..255 or -1 (calibration slider, 20 s),
 //   calAdd 1..255 (point at the current light level), calDelete index, calClear: true,
@@ -1482,6 +1626,18 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
+    if (!in["seconds"].isNull()) { setSeconds(in["seconds"].as<bool>()); prefs.putBool("secs", showSeconds); }
+    if (!in["weather"].isNull()) { wxOn = in["weather"].as<bool>(); prefs.putBool("wx_on", wxOn); wxRefresh = true; }
+    if (!in["wxAuto"].isNull()) { wxAuto = in["wxAuto"].as<bool>(); prefs.putBool("wx_auto", wxAuto); wxRefresh = true; }
+    if (!in["wxLat"].isNull() && !in["wxLon"].isNull()) {
+      wxLat = constrain(in["wxLat"].as<float>(), -90.0f, 90.0f);
+      wxLon = constrain(in["wxLon"].as<float>(), -180.0f, 180.0f);
+      strlcpy(wxPlace, in["wxPlace"] | "", sizeof(wxPlace));
+      wxAuto = false;
+      prefs.putBool("wx_auto", false); prefs.putFloat("wx_lat", wxLat); prefs.putFloat("wx_lon", wxLon); prefs.putString("wx_place", wxPlace);
+      wxTemp = NAN; wxRefresh = true;
+    }
+    if (in["wxRefresh"] | false) wxRefresh = true;
     if (!in["handOffSeconds"].isNull()) { handOffSeconds = constrain(in["handOffSeconds"].as<int>(), 0, 30); prefs.putUChar("hand_s", handOffSeconds); }
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
@@ -1671,6 +1827,79 @@ static void serialCommand(String line) {
 
 // ---------- setup / loop ----------
 
+// ---------- weather task ----------
+// Every 15 minutes (or when the settings change): the place from ip-api.com when automatic, then the
+// current weather from Open-Meteo. Runs in its own task so a slow network never stalls the screen.
+static void weatherTask(void *) {
+  uint32_t last = 0;
+  bool have = false;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (!wxOn || WiFi.status() != WL_CONNECTED) continue;
+    bool due = wxRefresh || !last || millis() - last > (have ? 15 * 60000UL : 60000UL);
+    if (!due) continue;
+    wxRefresh = false;
+    last = millis();
+    float lat, lon;
+    char place[48];
+    bool autoPlace;
+    { Guard g; lat = wxLat; lon = wxLon; strlcpy(place, wxPlace, sizeof(place)); autoPlace = wxAuto; }
+    if (autoPlace) {
+      HTTPClient http;
+      http.setTimeout(6000);
+      if (http.begin("http://ip-api.com/json/?fields=status,city,lat,lon") && http.GET() == 200) {
+        JsonDocument j;
+        if (!deserializeJson(j, http.getString()) && j["status"] == "success") {
+          lat = j["lat"]; lon = j["lon"];
+          strlcpy(place, j["city"] | "", sizeof(place));
+        }
+      }
+      http.end();
+    }
+    if (isnan(lat)) { Serial.println("[wx] no place"); have = false; continue; }
+    WiFiClientSecure tls;
+    tls.setInsecure();  // public, read-only data
+    HTTPClient http;
+    http.setTimeout(8000);
+    char url[420];
+    snprintf(url, sizeof(url), "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+             "&current=temperature_2m,relative_humidity_2m,weather_code,is_day"
+             "&hourly=temperature_2m,relative_humidity_2m,weather_code,is_day&forecast_hours=%d"
+             "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timeformat=unixtime&timezone=auto",
+             lat, lon, WX_HOURS);
+    int code = http.begin(tls, url) ? http.GET() : -1;
+    if (code == 200) {
+      JsonDocument j;
+      if (!deserializeJson(j, http.getString())) {
+        Guard g;
+        wxTemp = j["current"]["temperature_2m"] | NAN;
+        wxCode = j["current"]["weather_code"] | -1;
+        wxDay = (j["current"]["is_day"] | 1) == 1;
+        wxRh = j["current"]["relative_humidity_2m"] | NAN;
+        wxHi = j["daily"]["temperature_2m_max"][0] | NAN;
+        wxLo = j["daily"]["temperature_2m_min"][0] | NAN;
+        JsonObject h = j["hourly"];
+        wxHourStart = h["time"][0] | 0;
+        wxHN = min((int)h["time"].size(), WX_HOURS);
+        for (int i = 0; i < wxHN; i++) {
+          wxHTemp[i] = h["temperature_2m"][i] | NAN;
+          wxHRh[i] = h["relative_humidity_2m"][i] | 0;
+          wxHCode[i] = h["weather_code"][i] | -1;
+          wxHDay[i] = (h["is_day"][i] | 1) == 1;
+        }
+        wxAt = millis();
+        if (autoPlace && wxAuto) { wxLat = lat; wxLon = lon; strlcpy(wxPlace, place, sizeof(wxPlace)); }
+        have = true;
+        Serial.printf("[wx] %s %.1fC code %d\n", place, wxTemp, wxCode);
+      }
+    } else {
+      Serial.printf("[wx] HTTP %d\n", code);
+      have = false;
+    }
+    http.end();
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
@@ -1693,6 +1922,13 @@ void setup() {
   sleepSeconds = prefs.getUShort("sleep_s", sleepSeconds);
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
+  showSeconds = prefs.getBool("secs", showSeconds);
+  wxOn = prefs.getBool("wx_on", wxOn);
+  wxAuto = prefs.getBool("wx_auto", wxAuto);
+  if (!wxAuto) {
+    wxLat = prefs.getFloat("wx_lat", NAN); wxLon = prefs.getFloat("wx_lon", NAN);
+    strlcpy(wxPlace, prefs.getString("wx_place", "").c_str(), sizeof(wxPlace));
+  }
   autoBright = prefs.getBool("auto_b", autoBright);
   manualBright = prefs.getUChar("man_b", manualBright);
   tapEnabled = prefs.getBool("tap", tapEnabled);
@@ -1751,13 +1987,14 @@ void setup() {
   } else {
     Serial.println("[wifi] no home network yet: join the hub AP and open http://192.168.4.1, or type: wifi <ssid> <password>");
   }
-  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");
+  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");  // Thailand, UTC+7; only works with internet
   // Firmware updates over the home network (arduino-cli upload -p <hub ip>), password = camera key.
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
   ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
   ArduinoOTA.onStart([] { Guard g; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
-  ArduinoOTA.begin();  // Thailand, UTC+7; only works with internet
+  ArduinoOTA.begin();
+  xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
 
   MDNS.begin("sentinel");
   MDNS.addService("sentinel", "tcp", 80);
@@ -1841,14 +2078,18 @@ void loop() {
       nearCount = near ? min(nearCount + 1, 10) : 0;
       // A hand that stays near (gaps under 0.3 s allowed) for handOffSeconds turns a screen that was
       // already on when it arrived off; it must then go away before the sensor can wake the screen again.
+      // Readings drop out (no valid range) while a hand is very close, so only two valid far readings
+      // in a row, or a full second without a near one, end the streak.
       static uint32_t nearSince = 0, lastNear = 0;
-      static bool handStartedOn = false, handLatch = false;
+      static bool handStartedOn = false, handLatch = false, streak = false;
+      static uint8_t farCount = 0;
+      farCount = valid && !near ? min(farCount + 1, 10) : 0;
       if (near) {
-        if (now - lastNear > 300) { nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
+        if (!streak) { streak = true; nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
         lastNear = now;
-      }
-      if (handLatch) { if (now - lastNear > 600) handLatch = false; }
-      else if (near && handOffSeconds && handStartedOn && now - nearSince >= handOffSeconds * 1000UL) {
+      } else if (farCount >= 2 || now - lastNear > 1000) streak = false;
+      if (handLatch) { if (!streak) handLatch = false; }
+      else if (streak && handOffSeconds && handStartedOn && now - nearSince >= handOffSeconds * 1000UL) {
         handLatch = true;
         Serial.println("[tof] hand held: screen off");
         goAod();
@@ -1892,7 +2133,7 @@ void loop() {
     if (previewBright >= 0 && (int32_t)(now - previewUntil) > 0) previewBright = -1;
     bool editingBright = uiMode == UI_EDIT && menuIndex == 1;
     uint8_t want = previewBright >= 0 ? previewBright : (autoBright && !editingBright) ? calBrightness(lightAvg) : manualBright;
-    if (aodActive && ((aodSeconds && millis() - aodAt > aodSeconds * 1000UL) || (!aodForced && !aodAllowedNow()))) {
+    if (aodActive && ((aodSeconds && millis() - aodAt > aodSeconds * 1000UL) || !aodAllowedNow())) {
       aodActive = false;
       if (oledOk) oled.setPowerSave(1);
     }
@@ -1927,7 +2168,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (now - lastOled > 250) { lastOled = now; drawOled(); }
+  if (now - lastOled > (secAnimating() ? 25u : 250u)) { lastOled = now; drawOled(); }
 
   ArduinoOTA.handle();
   if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));

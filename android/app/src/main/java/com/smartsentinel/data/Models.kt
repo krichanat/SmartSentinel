@@ -18,6 +18,25 @@ data class HubState(
     /** Changes every time the hub starts; event ids restart from 1 then. */
     val boot: Long = 0,
     val display: Display = Display(),
+    val weather: Weather = Weather(),
+)
+
+/**
+ * Weather the hub shows on its main page (Open-Meteo). [auto] = place found from the home's public IP;
+ * otherwise [lat]/[lon]/[place] were chosen in the app. [temp] is null until the first reading.
+ * [code] is the WMO weather code.
+ */
+@Serializable
+data class Weather(
+    val on: Boolean = true,
+    val auto: Boolean = true,
+    val place: String = "",
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val temp: Double? = null,
+    val code: Int = -1,
+    val day: Boolean = true,
+    val age: Int? = null,
 )
 
 /**
@@ -33,6 +52,8 @@ data class Display(
     val wakeMm: Int = 100,
     /** A hand held in front of the distance sensor this long turns the screen off; 0 = never. */
     val handOffSeconds: Int = 2,
+    /** Seconds after the clock on the main page. */
+    val seconds: Boolean = false,
     val autoBrightness: Boolean = true,
     val brightness: Int = 200,
     val current: Int = 200,
