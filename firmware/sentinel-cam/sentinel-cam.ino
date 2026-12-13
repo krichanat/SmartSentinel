@@ -41,6 +41,7 @@ static const IPAddress CAM_IP(192, 168, 4, 2), HUB_IP(192, 168, 4, 1), NETMASK(2
 #define LIGHT_GPIO 4  // white "flash" LED on the AI-Thinker board
 
 static httpd_handle_t server = nullptr;
+static httpd_handle_t streamServer = nullptr;
 static bool cameraOk = false;
 static bool lightOn = false;
 static char ssid[40];
@@ -147,17 +148,28 @@ static esp_err_t streamHandler(httpd_req_t *req) {
     httpd_resp_send_500(req);
     return ESP_FAIL;
   }
-  httpd_resp_set_type(req, STREAM_TYPE);
+  // Raw multipart, written straight to the socket: httpd_resp_send_chunk would wrap every piece in
+  // HTTP chunked framing, which the hub would then have to undo. This link only ever talks to the hub.
+  static const char *HEAD = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace;boundary=" PART_BOUNDARY "\r\nConnection: close\r\n\r\n";
+  if (httpd_send(req, HEAD, strlen(HEAD)) < 0) return ESP_FAIL;
   char hdr[80];
   esp_err_t r = ESP_OK;
+  auto sendAll = [&](const char *p, size_t n) {
+    while (n) {
+      int w = httpd_send(req, p, n);
+      if (w <= 0) return false;
+      p += w;
+      n -= w;
+    }
+    return true;
+  };
   while (r == ESP_OK) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) { r = ESP_FAIL; break; }
     size_t n = snprintf(hdr, sizeof(hdr), PART_HDR, fb->len);
-    r = httpd_resp_send_chunk(req, STREAM_SEP, strlen(STREAM_SEP));
-    if (r == ESP_OK) r = httpd_resp_send_chunk(req, hdr, n);
-    if (r == ESP_OK) r = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+    bool ok = sendAll(STREAM_SEP, strlen(STREAM_SEP)) && sendAll(hdr, n) && sendAll((const char *)fb->buf, fb->len);
     esp_camera_fb_return(fb);
+    if (!ok) r = ESP_FAIL;
   }
   return r;  // the hub closed the connection
 }
@@ -199,10 +211,22 @@ static void startServer() {
   httpd_uri_t uris[] = {
     {.uri = "/status", .method = HTTP_GET, .handler = statusHandler},
     {.uri = "/capture", .method = HTTP_GET, .handler = captureHandler},
-    {.uri = "/stream", .method = HTTP_GET, .handler = streamHandler},
     {.uri = "/control", .method = HTTP_GET, .handler = controlHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(server, &u);
+
+  // The stream handler never returns while someone watches, and one httpd serves one request at a time,
+  // so the stream gets its own server on port 81 (as in Espressif's CameraWebServer example).
+  // That keeps /status, /capture and /control answering during a stream.
+  cfg.server_port = 81;
+  cfg.ctrl_port = 32769;
+  cfg.max_open_sockets = 2;
+  if (httpd_start(&streamServer, &cfg) != ESP_OK) {
+    Serial.println("[http] stream server start failed");
+    return;
+  }
+  httpd_uri_t stream = {.uri = "/stream", .method = HTTP_GET, .handler = streamHandler};
+  httpd_register_uri_handler(streamServer, &stream);
 }
 
 // ---------- Wi-Fi ----------

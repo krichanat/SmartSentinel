@@ -71,7 +71,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val RESOLUTIONS = listOf("qvga" to "320×240", "vga" to "640×480", "svga" to "800×600", "hd" to "1280×720")
+// Short labels (frame height) so four connected buttons fit a 360dp-wide phone.
+private val RESOLUTIONS = listOf("qvga" to "240p", "vga" to "480p", "svga" to "600p", "hd" to "720p")
 
 /**
  * Live camera. Uses the M3 supporting-pane canonical layout: on wide windows the controls sit in a

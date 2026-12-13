@@ -15,6 +15,8 @@ data class HubState(
     val thresholds: Thresholds = Thresholds(),
     val wifi: Wifi = Wifi(),
     val lastEvent: Long = 0,
+    /** Changes every time the hub starts; event ids restart from 1 then. */
+    val boot: Long = 0,
 )
 
 @Serializable

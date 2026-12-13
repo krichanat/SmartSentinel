@@ -24,7 +24,8 @@
 #include <Preferences.h>
 #include <Wire.h>
 #include <U8g2lib.h>
-#include <DHT.h>
+#include <driver/gpio.h>
+#include <esp_timer.h>
 #include <ArduinoJson.h>
 #include <esp_http_server.h>
 #include <esp_https_server.h>
@@ -114,7 +115,38 @@ static uint8_t pairFails = 0;
 static Preferences prefs;
 static U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
 static bool oledOk = false;
-static DHT dht(PIN_DHT, DHT11);
+// DHT11 is read by our own code below, not the Adafruit library: that library disables interrupts for
+// the whole read and times pulses by counting digitalRead() loops, which on esp32 core 4.x can keep
+// interrupts off long enough to trip the interrupt watchdog (seen as a CPU1 panic in DHT::expectPulse).
+static int32_t dhtWait(int level, uint32_t maxUs) {
+  int64_t start = esp_timer_get_time();
+  while (gpio_get_level((gpio_num_t)PIN_DHT) != level)
+    if (esp_timer_get_time() - start > maxUs) return -1;
+  return (int32_t)(esp_timer_get_time() - start);
+}
+
+// One DHT11 transaction with interrupts left on. Every wait has a timeout, so it never takes more than
+// a few milliseconds; a measurement disturbed by an interrupt just fails the checksum and is retried later.
+static bool dhtRead(float &t, float &h) {
+  uint8_t d[5] = {0, 0, 0, 0, 0};
+  pinMode(PIN_DHT, OUTPUT);
+  digitalWrite(PIN_DHT, LOW);
+  delay(20);  // start signal: at least 18 ms low
+  pinMode(PIN_DHT, INPUT_PULLUP);
+  // Response: the sensor pulls low ~80 us, releases ~80 us, then starts the first bit.
+  if (dhtWait(0, 200) < 0 || dhtWait(1, 200) < 0 || dhtWait(0, 200) < 0) return false;
+  for (int i = 0; i < 40; i++) {
+    if (dhtWait(1, 200) < 0) return false;  // ~50 us low before each bit
+    int32_t high = dhtWait(0, 200);         // high ~27 us = 0, ~70 us = 1
+    if (high < 0) return false;
+    if (high > 45) d[i / 8] |= 0x80 >> (i % 8);
+  }
+  if (((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4]) return false;
+  h = d[0] + d[1] * 0.1f;
+  t = (d[2] & 0x7F) + d[3] * 0.1f;
+  if (d[2] & 0x80) t = -t;
+  return true;
+}
 static httpd_handle_t http = nullptr, https = nullptr;
 
 // ---------- helpers ----------
@@ -191,10 +223,10 @@ static void updateAlert(uint8_t bit, bool cond, const char *type, float value) {
 }
 
 static void readSensor() {
-  float h = dht.readHumidity();
-  float t = dht.readTemperature();
+  float h = NAN, t = NAN;
+  bool ok = dhtRead(t, h);
   Guard g;
-  if (isnan(h) || isnan(t)) {
+  if (!ok) {
     if (++sensorFails == 5) updateAlert(A_SENSOR, true, "sensor_fault", 0);
     return;
   }
@@ -227,25 +259,59 @@ static uint32_t frameSeq = 0;  // increments with every published frame
 static int subscribers = 0;
 static TaskHandle_t upstreamTask = nullptr;
 
-static bool camRequest(WiFiClient &c, const char *path) {
-  if (!c.connect(CAM_HOST, 80, 1500)) return false;
+// Sends a GET to the camera and reads the status line and headers. On success the body follows;
+// *length is its Content-Length (or -1 if not given) and *chunked tells if it uses chunked encoding.
+static bool camRequest(WiFiClient &c, const char *path, uint16_t port = 80, int *length = nullptr, bool *chunked = nullptr) {
+  if (!c.connect(CAM_HOST, port, 1500)) return false;
   c.printf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Sentinel-Key: %s\r\nConnection: close\r\n\r\n", path, CAM_HOST, SENTINEL_CAM_KEY);
-  // status line + headers
   String status = c.readStringUntil('\n');
   if (!status.startsWith("HTTP/1.1 200")) return false;
-  while (c.connected()) {
+  if (length) *length = -1;
+  if (chunked) *chunked = false;
+  while (c.connected() || c.available()) {
     String l = c.readStringUntil('\n');
     if (l == "\r" || l.length() == 0) break;
+    l.toLowerCase();
+    if (length && l.startsWith("content-length:")) *length = l.substring(15).toInt();
+    if (chunked && l.startsWith("transfer-encoding:") && l.indexOf("chunked") > 0) *chunked = true;
   }
   return true;
 }
 
+// Small JSON request to the camera. Reads exactly the body the headers announce, so it returns as soon
+// as the answer is complete instead of waiting for the camera to close the socket (it keeps it open).
 static String camGet(const char *path) {
   WiFiClient c;
   c.setTimeout(2000);  // milliseconds
-  if (!camRequest(c, path)) return String();
-  String body = c.readString();
-  // esp_http_server answers small bodies with chunked encoding: strip "<hex>\r\n ... \r\n0\r\n\r\n".
+  int length;
+  bool chunked;
+  if (!camRequest(c, path, 80, &length, &chunked)) return String();
+  String body;
+  if (chunked) {
+    while (true) {
+      int n = strtol(c.readStringUntil('\n').c_str(), nullptr, 16);
+      if (n <= 0 || n > 4096) break;
+      char buf[256];
+      while (n > 0) {
+        size_t got = c.readBytes(buf, min(n, (int)sizeof(buf)));
+        if (!got) return String();
+        body.concat(buf, got);
+        n -= got;
+      }
+      c.readStringUntil('\n');  // CRLF after each chunk
+    }
+  } else if (length >= 0 && length <= 4096) {
+    char buf[256];
+    while (length > 0) {
+      size_t got = c.readBytes(buf, min(length, (int)sizeof(buf)));
+      if (!got) return String();
+      body.concat(buf, got);
+      length -= got;
+    }
+  } else {
+    body = c.readString();
+  }
+  c.stop();
   int s = body.indexOf('{'), e = body.lastIndexOf('}');
   return (s >= 0 && e > s) ? body.substring(s, e + 1) : String();
 }
@@ -255,7 +321,7 @@ static void upstreamLoop(void *) {
   c.setTimeout(3000);  // milliseconds
   while (true) {
     { Guard g; if (subscribers == 0) break; }
-    if (!c.connected() && !camRequest(c, "/stream")) {
+    if (!c.connected() && !camRequest(c, "/stream", 81)) {  // the camera streams on its own port
       c.stop();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
@@ -290,8 +356,11 @@ static void upstreamLoop(void *) {
     frameSeq++;
   }
   c.stop();
-  Guard g;
-  upstreamTask = nullptr;
+  {
+    // Scoped: vTaskDelete never returns, so a Guard in function scope would never be released.
+    Guard g;
+    upstreamTask = nullptr;
+  }
   vTaskDelete(nullptr);
 }
 
@@ -487,9 +556,14 @@ static bool readBody(httpd_req_t *req, JsonDocument &doc) {
   return !deserializeJson(doc, body);
 }
 
+// Random per start-up: event ids restart at 1 after a reboot, so the app needs this to tell old from new.
+static uint32_t bootId = 0;
+
 static void fillState(JsonDocument &d) {
   Guard g;
   d["fw"] = FW_VERSION;
+  if (!bootId) bootId = esp_random() | 1;  // first call is well after Wi-Fi start, so the RNG has entropy
+  d["boot"] = bootId;
   d["uptime"] = millis() / 1000;
   time_t now = time(nullptr);
   if (now > 1700000000) d["time"] = (uint32_t)now;
@@ -920,8 +994,11 @@ static void serialCommand(String line) {
     delay(5000);
     uint32_t n = frameSeq - f0;
     size_t len = published >= 0 ? frames[published].len : 0;
+    // A real JPEG starts with FF D8 and ends with FF D9; anything else means the stream was misparsed.
+    const uint8_t *d = published >= 0 ? frames[published].data : nullptr;
+    bool jpeg = d && len > 4 && d[0] == 0xFF && d[1] == 0xD8 && d[len - 2] == 0xFF && d[len - 1] == 0xD9;
     { Guard g; subscribers--; }
-    Serial.printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len);
+    Serial.printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes, jpeg %s\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len, jpeg ? "ok" : "BAD");
   } else if (line == "reboot") {
     ESP.restart();
   } else if (line.length()) {
@@ -933,6 +1010,7 @@ static void serialCommand(String line) {
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
   lock = xSemaphoreCreateRecursiveMutex();
   delay(300);
   Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
@@ -968,7 +1046,7 @@ void setup() {
     oled.enableUTF8Print();
   }
   Serial.printf("[oled] %s\n", oledOk ? "found at 0x3C" : "not found");
-  dht.begin();
+  pinMode(PIN_DHT, INPUT_PULLUP);
 
   uint8_t mac[6];
   WiFi.macAddress(mac);
@@ -1004,7 +1082,11 @@ void loop() {
   if (now - lastCam > 5000) {
     lastCam = now;
     String r = camGet("/status");
-    bool online = r.length() > 0;
+    // Frames still arriving also prove the camera is alive, even if one status request timed out.
+    static uint32_t lastSeq = 0;
+    bool streaming = frameSeq != lastSeq;
+    lastSeq = frameSeq;
+    bool online = r.length() > 0 || streaming;
     {
       Guard g;
       if (online) strlcpy(camInfo, r.c_str(), sizeof(camInfo));

@@ -69,6 +69,7 @@ class HubRepository(
     private var route: Route? = null
     private var routeFor: Settings? = null
     private var lastEventId = -1L
+    private var lastBoot: Long? = null
     private var lastPushed: Pair<List<HomeDevice>, Long>? = null
 
     init {
@@ -161,7 +162,10 @@ class HubRepository(
     }
 
     private suspend fun syncEvents(st: HubState, s: Settings) {
-        if (st.lastEvent < lastEventId) lastEventId = 0  // hub restarted: ids start again from 1
+        // Hub restarted: ids start again from 1, so everything it has now is new.
+        if (lastBoot != null && st.boot != lastBoot && lastEventId >= 0) lastEventId = 0
+        lastBoot = st.boot
+        if (st.lastEvent < lastEventId) lastEventId = 0
         if (st.lastEvent == lastEventId) return
         val first = lastEventId < 0
         val since = if (first) 0 else lastEventId

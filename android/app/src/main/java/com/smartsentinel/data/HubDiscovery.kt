@@ -18,8 +18,7 @@ class HubDiscovery(context: Context) {
     private val nsd = context.getSystemService(NsdManager::class.java)
 
     fun hosts(): Flow<Set<String>> = callbackFlow {
-        val found = mutableMapOf<String, String>()
-        val executor = Executors.newSingleThreadExecutor()
+        val found = java.util.concurrent.ConcurrentHashMap<String, String>()
         val infoCallbacks = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
 
         fun publish() = trySend(found.values.toSet())
@@ -45,7 +44,11 @@ class HubDiscovery(context: Context) {
                         override fun onServiceLost() { found.remove(name); publish() }
                         override fun onServiceInfoCallbackUnregistered() {}
                     }
-                    synchronized(infoCallbacks) { infoCallbacks[name] = cb }
+                    // The hub re-announces itself (e.g. after a reboot): keep the one callback we have.
+                    synchronized(infoCallbacks) {
+                        if (name in infoCallbacks) return
+                        infoCallbacks[name] = cb
+                    }
                     nsd.registerServiceInfoCallback(service, executor, cb)
                 } else {
                     @Suppress("DEPRECATION")
@@ -68,7 +71,13 @@ class HubDiscovery(context: Context) {
         awaitClose {
             runCatching { nsd.stopServiceDiscovery(listener) }
             synchronized(infoCallbacks) { infoCallbacks.values.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } } }
-            executor.shutdown()
+            // The executor is not shut down: NsdManager can still deliver queued callbacks after
+            // unregistering, and a terminated executor makes it throw on its ConnectivityThread (app crash).
         }
+    }
+
+    private companion object {
+        /** One long-lived thread for all NSD callbacks. */
+        val executor: java.util.concurrent.Executor = Executors.newSingleThreadExecutor()
     }
 }
