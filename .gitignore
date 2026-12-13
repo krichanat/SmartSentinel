@@ -10,3 +10,8 @@ android/.kotlin/
 .idea/
 *.iml
 screenshots/
+# Local editor and signing files (keep out of the public repo)
+.vscode/
+*.keystore
+*.jks
+android/app/release/
