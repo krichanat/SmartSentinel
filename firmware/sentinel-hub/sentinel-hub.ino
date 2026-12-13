@@ -37,6 +37,12 @@
 
 static const char *FW_VERSION = "1.0.0";
 
+// Types used by the main page <-> AOD morph (declared first: the Arduino builder puts function
+// prototypes above the first function).
+struct Box { float x, y, w, h; };
+struct Sprite { int16_t x, y, w, h; uint8_t px[72 * 28]; };
+static int8_t morphDir = 0;  // -1 main -> AOD, +1 AOD -> main
+
 // ---------- pins ----------
 #define PIN_SDA 8
 #define PIN_SCL 9
@@ -274,8 +280,12 @@ static uint32_t fadeStart = 0;
 static const uint16_t FADE_IN_MS = 500, FADE_OUT_MS = 350;
 
 // Turns the screen on with a fade-in from black. Also cancels a fade-out in progress.
+static bool morphWake();
+static bool morphSleep();
+
 static void wakeScreen() {
   screenWakeAt = millis();
+  if (morphWake()) return;
   if (screenOn && fadeDir != -1) return;
   if (!screenOn) {
     screenOn = true;
@@ -291,6 +301,7 @@ static void wakeScreen() {
 // Fades out; the panel is powered down when the fade ends (see the brightness step in loop()).
 static void sleepScreen() {
   if (!screenOn || fadeDir == -1) return;
+  if (morphSleep()) return;
   fadeDir = -1;
   fadeStart = millis();
 }
@@ -389,7 +400,7 @@ static void goAod() {
   sleepScreen();
 }
 
-static bool screenAsleep() { return !screenOn || fadeDir == -1 || millis() - wokeFromOffAt < 1500; }
+static bool screenAsleep() { return !screenOn || fadeDir == -1 || morphDir == -1 || millis() - wokeFromOffAt < 1500; }
 
 static void onTaps(int n) {
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
@@ -655,21 +666,40 @@ static void drawHeader(const char *title) {
   oled.drawHLine(0, 13, 128);
 }
 
+// ---------- main page and always-on display content, drawable in parts ----------
+enum { M_HEAD = 1, M_LABELS = 2, M_T = 4, M_H = 8 };
+
+static void mainContent(uint8_t parts) {
+  char s[16];
+  if (parts & M_HEAD) drawHeader("Smart Sentinel");
+  oled.setFont(u8g2_font_logisoso20_tf);
+  if (parts & M_T) {
+    if (isnan(temperature)) strcpy(s, "--.-"); else snprintf(s, sizeof(s), "%.1f", temperature);
+    oled.drawStr(0, 40, s);
+  }
+  if (parts & M_H) {
+    if (isnan(humidity)) strcpy(s, "--"); else snprintf(s, sizeof(s), "%.0f", humidity);
+    oled.drawStr(0, 64, s);
+  }
+  if (parts & M_LABELS) {
+    oled.setFont(u8g2_font_6x12_tf);
+    oled.drawUTF8(70, 26, "\xC2\xB0""C");
+    oled.drawStr(70, 50, "% RH");
+  }
+}
+
+enum { P_TIME = 1, P_LINES = 2, P_TH = 4, P_T_NUM = 8, P_H_NUM = 16 };
+
 // Always-on display: only the chosen items, small, moved a few pixels every minute against burn-in.
-static void drawAod() {
-  oled.clearBuffer();
-  char lines[4][24];
+// P_T_NUM / P_H_NUM draw just the number inside the temperature/humidity line (for the morph).
+static void aodContent(uint8_t parts) {
+  char big[8] = "", lines[2][24];
   int n = 0;
-  char big[8] = "";
   if (aodItems & AOD_TIME) {
     time_t t = time(nullptr);
     if (t > 1700000000) { struct tm tm; localtime_r(&t, &tm); snprintf(big, sizeof(big), "%02d:%02d", tm.tm_hour, tm.tm_min); }
   }
-  if ((aodItems & (AOD_TEMP | AOD_HUM)) && !isnan(temperature)) {
-    if ((aodItems & AOD_TEMP) && (aodItems & AOD_HUM)) snprintf(lines[n++], 24, "%.1f\xB0""C  %.0f%%", temperature, humidity);
-    else if (aodItems & AOD_TEMP) snprintf(lines[n++], 24, "%.1f\xB0""C", temperature);
-    else snprintf(lines[n++], 24, "%.0f%% RH", humidity);
-  }
+  bool th = (aodItems & (AOD_TEMP | AOD_HUM)) && !isnan(temperature);
   if ((aodItems & AOD_ALERTS) && activeAlerts) {
     const char *a = (activeAlerts & A_TEMP_HIGH) ? "Temp high" : (activeAlerts & A_TEMP_LOW) ? "Temp low" :
                     (activeAlerts & A_HUM_HIGH) ? "Humidity high" : (activeAlerts & A_HUM_LOW) ? "Humidity low" :
@@ -678,26 +708,231 @@ static void drawAod() {
   }
   if (aodItems & AOD_STATUS)
     snprintf(lines[n++], 24, "%s %s", WiFi.status() == WL_CONNECTED ? "WiFi" : "----", camOnline ? "Cam" : "---");
-  int h = (big[0] ? 24 : 0) + n * 12;
+  int h = (big[0] ? 24 : 0) + (th ? 12 : 0) + n * 12;
   uint32_t minute = millis() / 60000;
   int dx = (int)(minute % 5) * 2 - 4, dy = (int)((minute / 5) % 5) * 2 - 4;
   int y = (64 - h) / 2 + dy;
   if (big[0]) {
-    oled.setFont(u8g2_font_logisoso20_tn);
-    oled.drawStr((128 - oled.getStrWidth(big)) / 2 + dx, y + 21, big);
+    if (parts & P_TIME) { oled.setFont(u8g2_font_logisoso20_tn); oled.drawStr((128 - oled.getStrWidth(big)) / 2 + dx, y + 21, big); }
     y += 24;
   }
   oled.setFont(u8g2_font_6x12_tf);
-  for (int i = 0; i < n; i++) {
+  if (th) {
+    // the line in pieces, so each number's place is known: "26.7°C  51%"
+    char tn[8] = "", hn[8] = "";
+    const char *pieces[4];
+    int k = 0;
+    if (aodItems & AOD_TEMP) { snprintf(tn, sizeof(tn), "%.1f", temperature); pieces[k++] = tn; pieces[k++] = "\xB0""C"; }
+    if (aodItems & AOD_HUM) {
+      snprintf(hn, sizeof(hn), "%.0f", humidity);
+      if (k) pieces[k - 1] = "\xB0""C  ";
+      pieces[k++] = hn;
+      pieces[k++] = (aodItems & AOD_TEMP) ? "%" : "% RH";
+    }
+    int w = 0;
+    for (int i = 0; i < k; i++) w += oled.getStrWidth(pieces[i]);
+    int x = (128 - w) / 2 + dx;
     y += 12;
-    oled.drawStr((128 - oled.getStrWidth(lines[i])) / 2 + dx, y - 2, lines[i]);
+    for (int i = 0; i < k; i++) {
+      bool isT = pieces[i] == tn, isH = pieces[i] == hn;
+      if ((parts & P_TH) || (isT && (parts & P_T_NUM)) || (isH && (parts & P_H_NUM))) oled.drawStr(x, y - 2, pieces[i]);
+      x += oled.getStrWidth(pieces[i]);
+    }
+  }
+  if (parts & P_LINES) {
+    for (int i = 0; i < n; i++) {
+      y += 12;
+      oled.drawStr((128 - oled.getStrWidth(lines[i])) / 2 + dx, y - 2, lines[i]);
+    }
+  }
+}
+
+static void drawAod() {
+  oled.clearBuffer();
+  aodContent(P_TIME | P_LINES | P_TH);
+  oled.sendBuffer();
+}
+
+// ---------- main page <-> always-on display morph ----------
+// The temperature and humidity numbers shrink and glide into their places on the AOD while the
+// header and labels dissolve (ordered dither, the panel is 1-bit), the AOD's other items dissolve in
+// and the contrast falls to the AOD level. Waking plays it backwards. Easing: Material 3 "standard"
+// cubic-bezier(0.2, 0, 0, 1): quick start, long gentle settle. The I2C bus runs at 800 kHz meanwhile for ~50 frames a second.
+static const uint16_t MORPH_MS = 650;
+static uint32_t morphStart = 0;
+static float morphT = 0;     // 0 = main page, 1 = AOD
+static uint8_t layOut[1024], layAod[1024], layTH[1024];
+static Sprite sprT, sprH;
+static Box dstT, dstH;
+static bool hasDstT, hasDstH;
+static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+
+static float easeStandard(float x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  float lo = 0, hi = 1, t = x;
+  for (int i = 0; i < 14; i++) {  // solve bezier x(t) = x
+    t = (lo + hi) / 2;
+    float bx = 0.6f * (1 - t) * (1 - t) * t + t * t * t;
+    if (bx < x) lo = t; else hi = t;
+  }
+  return 3 * (1 - t) * t * t + t * t * t;
+}
+
+static float ramp(float t, float a, float b) { return t <= a ? 0 : t >= b ? 1 : (t - a) / (b - a); }
+
+static inline bool bufPixel(const uint8_t *b, int x, int y) { return b[(y >> 3) * 128 + x] & (1 << (y & 7)); }
+
+// Bounding box of what is drawn in the buffer; false when empty.
+static bool bufBounds(const uint8_t *b, int &x0, int &y0, int &x1, int &y1) {
+  x0 = 128; y0 = 64; x1 = -1; y1 = -1;
+  for (int y = 0; y < 64; y++)
+    for (int x = 0; x < 128; x++)
+      if (bufPixel(b, x, y)) { x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y); }
+  return x1 >= 0;
+}
+
+static void captureSprite(Sprite &sp) {
+  const uint8_t *b = oled.getBufferPtr();
+  int x0, y0, x1, y1;
+  if (!bufBounds(b, x0, y0, x1, y1)) { sp.w = 0; return; }
+  sp.x = x0; sp.y = y0; sp.w = min(x1 - x0 + 1, 72); sp.h = min(y1 - y0 + 1, 28);
+  for (int y = 0; y < sp.h; y++)
+    for (int x = 0; x < sp.w; x++) sp.px[y * sp.w + x] = bufPixel(b, x0 + x, y0 + y);
+}
+
+static bool captureBox(Box &bx) {
+  int x0, y0, x1, y1;
+  if (!bufBounds(oled.getBufferPtr(), x0, y0, x1, y1)) return false;
+  bx = {(float)x0, (float)y0, (float)(x1 - x0 + 1), (float)(y1 - y0 + 1)};
+  return true;
+}
+
+static void morphPrepare() {
+  uint8_t *b = oled.getBufferPtr();
+  oled.clearBuffer(); mainContent(M_HEAD | M_LABELS); memcpy(layOut, b, 1024);
+  oled.clearBuffer(); aodContent(P_TIME | P_LINES); memcpy(layAod, b, 1024);
+  oled.clearBuffer(); aodContent(P_TH); memcpy(layTH, b, 1024);
+  oled.clearBuffer(); mainContent(M_T); captureSprite(sprT);
+  oled.clearBuffer(); mainContent(M_H); captureSprite(sprH);
+  oled.clearBuffer(); aodContent(P_T_NUM); hasDstT = captureBox(dstT);
+  oled.clearBuffer(); aodContent(P_H_NUM); hasDstH = captureBox(dstH);
+}
+
+static void blendLayer(uint8_t *out, const uint8_t *lay, float level) {
+  int L = (int)lroundf(level * 16);
+  if (L <= 0) return;
+  uint8_t mask[4];
+  for (int xm = 0; xm < 4; xm++) {
+    mask[xm] = 0;
+    for (int bit = 0; bit < 8; bit++) if (BAYER[bit & 3][xm] < L) mask[xm] |= 1 << bit;
+  }
+  for (int i = 0; i < 1024; i++) out[i] |= lay[i] & mask[i & 3];
+}
+
+// Draws a captured number scaled into box d (area sampling, so thin strokes survive shrinking).
+static void drawSprite(uint8_t *out, const Sprite &sp, const Box &d, float level) {
+  int L = (int)lroundf(level * 16);
+  if (sp.w == 0 || L <= 0 || d.w < 1 || d.h < 1) return;
+  int X0 = (int)floorf(d.x), Y0 = (int)floorf(d.y), W = (int)ceilf(d.w), H = (int)ceilf(d.h);
+  for (int y = 0; y < H; y++) {
+    int py = Y0 + y;
+    if (py < 0 || py > 63) continue;
+    int sy0 = y * sp.h / H, sy1 = max(sy0 + 1, (y + 1) * sp.h / H);
+    for (int x = 0; x < W; x++) {
+      int px = X0 + x;
+      if (px < 0 || px > 127 || BAYER[py & 3][px & 3] >= L) continue;
+      int sx0 = x * sp.w / W, sx1 = max(sx0 + 1, (x + 1) * sp.w / W), on = 0, all = 0;
+      for (int sy = sy0; sy < sy1 && sy < sp.h; sy++)
+        for (int sx = sx0; sx < sx1 && sx < sp.w; sx++) { on += sp.px[sy * sp.w + sx]; all++; }
+      if (all && on * 10 >= all * 4) out[(py >> 3) * 128 + px] |= 1 << (py & 7);
+    }
+  }
+}
+
+static Box lerpBox(const Sprite &a, const Box &b, float t) {
+  return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t};
+}
+
+static void morphFrame(float t) {
+  uint8_t *out = oled.getBufferPtr();
+  memset(out, 0, 1024);
+  blendLayer(out, layOut, 1 - ramp(t, 0, 0.45f));
+  blendLayer(out, layAod, ramp(t, 0.35f, 0.85f));
+  float thIn = ramp(t, 0.82f, 1);
+  blendLayer(out, layTH, thIn);
+  for (int k = 0; k < 2; k++) {
+    const Sprite &sp = k ? sprH : sprT;
+    bool has = k ? hasDstH : hasDstT;
+    Box dst = k ? dstH : dstT;
+    if (!has) dst = {sp.x + sp.w * 0.35f, sp.y + sp.h * 0.35f, sp.w * 0.3f, sp.h * 0.3f};  // not on the AOD: shrink away
+    drawSprite(out, sp, lerpBox(sp, dst, t), has ? 1 - thIn : 1 - ramp(t, 0.3f, 0.9f));
   }
   oled.sendBuffer();
+}
+
+static bool canMorph() {
+  return oledOk && uiMode == UI_PAGES && page == 0 && !pairingActive() && staConfigured &&
+         !(activeAlerts && (millis() / 1000) % 10 < 3);
+}
+
+static void morphBegin(int8_t dir) {
+  if (morphDir == -dir) {  // reverse mid-way, from where it is now
+    morphStart = millis() - (uint32_t)((1 - (millis() - morphStart) / (float)MORPH_MS) * MORPH_MS);
+  } else {
+    morphPrepare();
+    morphStart = millis();
+  }
+  morphDir = dir;
+  oled.setBusClock(800000);
+}
+
+// From the AOD back to the main page, or reversing a main -> AOD morph in progress.
+static bool morphWake() {
+  if (morphDir == -1) { morphBegin(1); screenWakeAt = millis(); return true; }
+  if (morphDir == 1) return true;
+  if (!screenOn && aodActive && canMorph()) {
+    screenOn = true;
+    aodActive = false;
+    wokeFromOffAt = millis();
+    morphBegin(1);
+    return true;
+  }
+  return false;
+}
+
+// Main page -> AOD, when the AOD is what comes next.
+static bool morphSleep() {
+  if (morphDir == -1) return true;
+  if (aodEnabled && (aodForce || aodAllowedNow()) && canMorph()) { morphBegin(-1); return true; }
+  return false;
+}
+
+// One morph step; called from loop() every ~15 ms while morphing.
+static void morphStep() {
+  float p = (millis() - morphStart) / (float)MORPH_MS;
+  float e = easeStandard(min(p, 1.0f));
+  morphT = morphDir < 0 ? e : 1 - e;
+  morphFrame(morphT);
+  if (p < 1) return;
+  if (morphDir < 0) {  // arrived at the AOD
+    screenOn = false;
+    aodForced = aodForce;
+    aodForce = false;
+    aodActive = true;
+    aodAt = millis();
+    curBright = 0;
+    oled.setContrast(0);
+  }
+  morphDir = 0;
+  oled.setBusClock(400000);
+  Wire.setClock(400000);  // the distance sensor is a 400 kHz device
 }
 
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
+  if (morphDir) return;  // the morph draws its own frames
   if (pairingActive() || !staConfigured) wakeScreen();  // codes and setup info are always shown
   if (!screenOn) {
     if (aodActive) drawAod();
@@ -736,20 +971,9 @@ static void drawOled() {
     if (page >= pageCount()) page = 0;  // the Google Home page went away
     char s[40];
     switch (page) {
-      case 0: {
-        drawHeader("Smart Sentinel");
-        oled.setFont(u8g2_font_logisoso20_tf);
-        if (isnan(temperature)) strcpy(s, "--.-"); else snprintf(s, sizeof(s), "%.1f", temperature);
-        oled.drawStr(0, 40, s);
-        oled.setFont(u8g2_font_6x12_tf);
-        oled.drawUTF8(70, 26, "\xC2\xB0""C");
-        oled.setFont(u8g2_font_logisoso20_tf);
-        if (isnan(humidity)) strcpy(s, "--"); else snprintf(s, sizeof(s), "%.0f", humidity);
-        oled.drawStr(0, 64, s);
-        oled.setFont(u8g2_font_6x12_tf);
-        oled.drawStr(70, 50, "% RH");
+      case 0:
+        mainContent(M_HEAD | M_LABELS | M_T | M_H);
         break;
-      }
       case 1: {
         drawHeader("Devices");
         oled.setFont(u8g2_font_6x12_tr);
@@ -1583,7 +1807,7 @@ void loop() {
   // ToF: two readings in a row closer than wakeMm wake the screen (one stray reading does not).
   static uint32_t lastTof = 0;
   static uint8_t nearCount = 0;
-  if (tofOk && now - lastTof > 30) {
+  if (tofOk && !morphDir && now - lastTof > 30) {
     lastTof = now;
     Guard g;
     if (tofDev.readReg(0x13) & 0x07) {  // a new reading is ready
@@ -1635,7 +1859,10 @@ void loop() {
       aodActive = false;
       if (oledOk) oled.setPowerSave(1);
     }
-    if (fadeDir) {
+    if (morphDir) {
+      uint8_t v = (uint8_t)lroundf(want * (1 - morphT));
+      if (oledOk && v != curBright) { curBright = v; oled.setContrast(v); }
+    } else if (fadeDir) {
       float t = min(1.0f, (millis() - fadeStart) / float(fadeDir > 0 ? FADE_IN_MS : FADE_OUT_MS));
       float e = fadeDir > 0 ? 1 - powf(1 - t, 3) : powf(1 - t, 3);  // ease-out cubic in, ease-in cubic out
       uint8_t v = (uint8_t)lroundf(want * e);
@@ -1661,6 +1888,8 @@ void loop() {
         (int32_t)(millis() - screenWakeAt) > (int32_t)(sleepSeconds * 1000UL)) sleepScreen();  // screenWakeAt can be newer than `now`
   }
 
+  static uint32_t lastMorph = 0;
+  if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
   if (now - lastOled > 250) { lastOled = now; drawOled(); }
 
   ArduinoOTA.handle();
