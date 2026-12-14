@@ -95,6 +95,10 @@
 - `drawMatterCode()`: วาด QR ด้วย `esp_qrcode_generate` บนสี่เหลี่ยมสว่าง (สแกนเนอร์ต้องการโมดูลดำบนพื้นขาว) พร้อมรหัส 11 หลัก
 
 ### UI บนจอ OLED
+- ภาพจอให้แอป: ทุกที่ที่ส่งภาพหรือเปลี่ยนความสว่าง/เปิดปิดจอเรียก `oledShow()`, `oledContrast()`, `oledPower()` แทน U8g2 ตรงๆ ซึ่งก็อปบัฟเฟอร์ 1024 ไบต์ไว้ใน `mirror` พร้อม contrast, power และเลข `mirrorSeq` (ใช้ `portMUX` เพราะเรียกได้จากหลาย task)
+  - `GET /api/oled`: เฟรมเดียว 1032 ไบต์ (`OL`, power, contrast, seq 4 ไบต์, บัฟเฟอร์) content type `image/x-sentinel-oled` เพื่อให้ relay ผ่านคลาวด์ส่งเป็น base64
+  - `GET /api/oled/stream`: task แยก (`oledStreamTask`) ส่งเฟรมต่อกันทุกครั้งที่ `mirrorSeq` เปลี่ยน เช็กทุก 15 ms และส่งซ้ำทุก 2 วิ เพื่อรู้ว่าแอปปิดไปแล้ว ดูพร้อมกันได้ 3 เครื่อง
+  - แอป: `OledFrame` แปลงไบต์, `HubRepository.oledFrames()` ใช้ stream ในบ้านและ poll 0.5 วิ ผ่านคลาวด์, `OledMirror` วาดเป็น Bitmap 128×64 ขยายแบบ nearest neighbor ขนาด 29.42×14.70 มม. ตาม xdpi/ydpi ของจอ
 - `drawHeader()`: ชื่อหน้าซ้าย ไอคอน XBM 8×8 ขวา (`IC_WIFI`, `IC_CAM`, `IC_CLOUD`, `IC_ALERT`) เส้นใต้หัว และถ้า `hdrPages > 1` จะวาดช่วงหนาบอกหน้าปัจจุบัน
 - เปลี่ยนหน้าแบบเลื่อน: `drawOled()` เก็บภาพล่าสุดที่ส่งจอไว้ใน `lastFrame` พอ `nextPage()` ถูกเรียกจะคัดลอกไป `slideFrom` แล้ว 300 ms ต่อจากนั้นประกอบภาพทีละคอลัมน์ (บัฟเฟอร์ U8g2 เป็น 8 แถว × 128 ไบต์ ไบต์ละ 8 พิกเซลแนวตั้ง จึงเลื่อนแนวนอนได้ด้วยการย้ายไบต์) ระยะเลื่อน = `easeStandard(p) × 128` ระหว่างนี้ loop วาดทุก 20 ms
 - เมนู: `MENU[]` มี `ItemId` แยกจากลำดับ เลยเรียงใหม่ได้โดยไม่ต้องแก้ `menuGet/menuSet/menuSave` ค่าตัวเลขมี `presets` ตรงกับแอป `nextPreset()` หาค่าถัดไป (ค่าที่ไม่อยู่ในรายการข้ามไปตัวที่มากกว่าตัวแรก) กดค้างในหน้าปรับค่าคืนค่า `editBefore`

@@ -329,6 +329,32 @@ class HubRepository(
         }
     }
 
+    /**
+     * The hub's OLED as it is now, for the app to draw pixel for pixel. At home a live stream (every
+     * frame of every animation); through the Worker, which can't carry a stream, a frame every 0.5 s.
+     * Reconnects after an error, and restarts when the route changes.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun oledFrames(): Flow<OledFrame> = link.flatMapLatest { l ->
+        when (l) {
+            is Link.Online -> flow {
+                val api = if (l.route == Route.CLOUD) SentinelApi(l.base, settings.value.token, publicTls = true)
+                else SentinelApi(l.base, settings.value.token, settings.value.tlsPin)
+                while (true) {
+                    try {
+                        if (l.route == Route.CLOUD) while (true) { api.oledFrame()?.let { emit(it) }; delay(500) }
+                        else api.oledStream().collect { emit(it) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                    delay(1000)
+                }
+            }
+            else -> emptyFlow()
+        }
+    }
+
     /** Pair with the code shown on the OLED. Returns null on success, or an error key. */
     suspend fun pair(host: String, code: String): String? {
         val b = url(host)

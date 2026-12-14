@@ -380,6 +380,50 @@ static WakeLog wakeLog[12];
 static int wakeLogN = 0;
 
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
+
+// ----- mirror of the panel for the app -----
+// Every frame sent to the OLED is also copied here, with the panel's contrast and power, so the app can
+// draw exactly what the panel shows (animations included) from GET /api/oled or /api/oled/stream.
+static uint8_t mirror[1024];
+static uint8_t mirrorLevel = 0;       // contrast last sent to the panel, 0..255
+static bool mirrorPower = true;       // false while the panel is in power save (black)
+static volatile uint32_t mirrorSeq = 0;  // changes on every new frame, contrast or power change
+static portMUX_TYPE mirrorMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void oledShow() {
+  portENTER_CRITICAL(&mirrorMux);
+  memcpy(mirror, oled.getBufferPtr(), sizeof(mirror));
+  mirrorSeq++;
+  portEXIT_CRITICAL(&mirrorMux);
+  oled.sendBuffer();
+}
+
+static void oledContrast(uint8_t v) {
+  oled.setContrast(v);
+  portENTER_CRITICAL(&mirrorMux);
+  if (mirrorLevel != v) { mirrorLevel = v; mirrorSeq++; }
+  portEXIT_CRITICAL(&mirrorMux);
+}
+
+static void oledPower(uint8_t save) {
+  oled.setPowerSave(save);
+  portENTER_CRITICAL(&mirrorMux);
+  if (mirrorPower != !save) { mirrorPower = !save; mirrorSeq++; }
+  portEXIT_CRITICAL(&mirrorMux);
+}
+
+// One frame for the app: "OL", power (0/1), contrast, seq (4 bytes, little endian), then the 1024-byte
+// U8g2 buffer (8 rows of 128 bytes, each byte 8 pixels tall, bit 0 on top).
+static const size_t MIRROR_LEN = 8 + 1024;
+static uint32_t mirrorCopy(uint8_t *out) {
+  portENTER_CRITICAL(&mirrorMux);
+  uint32_t seq = mirrorSeq;
+  out[0] = 'O'; out[1] = 'L'; out[2] = mirrorPower; out[3] = mirrorLevel;
+  memcpy(out + 4, &seq, 4);
+  memcpy(out + 8, mirror, sizeof(mirror));
+  portEXIT_CRITICAL(&mirrorMux);
+  return seq;
+}
 static uint32_t fadeStart = 0;
 static const uint16_t FADE_IN_MS = 500, FADE_OUT_MS = 350;
 
@@ -406,7 +450,7 @@ static void wakeScreen() {
     aodActive = false;
     wokeFromOffAt = millis();
     curBright = 0;
-    if (oledOk) { oled.setContrast(0); oled.setPowerSave(0); }
+    if (oledOk) { oledContrast(0); oledPower(0); }
   }
   fadeDir = 1;
   fadeStart = millis();
@@ -624,7 +668,7 @@ static void drawDev() {
     oled.drawStr(0, 32, "Show raw sensor data");
     oled.drawStr(0, 48, "2 taps: enter");
     oled.drawStr(0, 60, "1 tap:  cancel");
-    oled.sendBuffer();
+    oledShow();
     return;
   }
   oled.setFont(u8g2_font_5x8_tf);
@@ -646,7 +690,7 @@ static void drawDev() {
   line(l);
   snprintf(l, sizeof(l), "heap%uk psram%uk", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getFreePsram() / 1024));
   line(l);
-  oled.sendBuffer();
+  oledShow();
 }
 
 // A small on/off switch (15x8) drawn in the current draw colour: filled with a hole on the right when on,
@@ -715,7 +759,7 @@ static void drawMenu() {
     oled.drawBox(125, ty, 3, th);
     drawHint("1x next  2x open  hold exit");
   }
-  oled.sendBuffer();
+  oledShow();
 }
 
 // Brightness for a light reading: straight lines between the calibration points, flat beyond the ends.
@@ -1170,7 +1214,7 @@ static void aodContent(uint8_t parts) {
 static void drawAod() {
   oled.clearBuffer();
   aodContent(P_TIME | P_LINES | P_TH);
-  oled.sendBuffer();
+  oledShow();
 }
 
 // ---------- main page <-> always-on display morph ----------
@@ -1290,7 +1334,7 @@ static void morphFrame(float t) {
     if (!has) dst = {sp.x + sp.w * 0.35f, sp.y + sp.h * 0.35f, sp.w * 0.3f, sp.h * 0.3f};  // not on the AOD: shrink away
     drawSprite(out, sp, lerpBox(sp, dst, t), has ? 1 - thIn : 1 - ramp(t, 0.3f, 0.9f));
   }
-  oled.sendBuffer();
+  oledShow();
 }
 
 static bool canMorph() {
@@ -1344,7 +1388,7 @@ static void morphStep() {
     aodActive = true;
     aodAt = millis();
     curBright = 0;
-    oled.setContrast(0);
+    oledContrast(0);
   }
   morphDir = 0;
 
@@ -1398,7 +1442,7 @@ static void drawMatterCode() {
   if (!matterUp) {
     drawHeader("Google Home");
     oled.drawStr(0, 32, staConfigured ? "Matter not running" : "Set up Wi-Fi first");
-    oled.sendBuffer();
+    oledShow();
     return;
   }
   if (Matter.isDeviceCommissioned()) {
@@ -1407,7 +1451,7 @@ static void drawMatterCode() {
     oled.setFont(u8g2_font_5x8_tr);
     oled.drawStr(0, 44, "To set up again: remove it");
     oled.drawStr(0, 54, "in Google Home or the app");
-    oled.sendBuffer();
+    oledShow();
     return;
   }
   // QR on a lit square (scanners want dark modules on a light background), quiet zone included
@@ -1438,7 +1482,7 @@ static void drawMatterCode() {
   oled.setFont(u8g2_font_6x12_tr);
   oled.drawStr(68, 53, code.substring(0, 4).c_str());
   oled.drawStr(68, 64, (code.substring(4, 7) + "-" + code.substring(7)).c_str());
-  oled.sendBuffer();
+  oledShow();
 }
 
 // Shows the code and, if the commissioning window timed out (15 min after start), opens it again.
@@ -1561,7 +1605,7 @@ static void drawOled() {
     }
   }
   memcpy(lastFrame, oled.getBufferPtr(), sizeof(lastFrame));
-  oled.sendBuffer();
+  oledShow();
 }
 
 // ---------- HTTP API ----------
@@ -1955,6 +1999,64 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// ----- the panel for the app -----
+// GET /api/oled: one frame (also through the cloud relay, which carries image/* as base64).
+static esp_err_t oledHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  uint8_t f[MIRROR_LEN];
+  mirrorCopy(f);
+  httpd_resp_set_type(req, "image/x-sentinel-oled");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, (const char *)f, sizeof(f));
+}
+
+// GET /api/oled/stream: frames back to back (MIRROR_LEN bytes each) whenever the panel changes, at most
+// every 15 ms (as often as the fades change the contrast), and the same frame again every 2 s so a
+// closed connection is noticed.
+static volatile int oledViewers = 0;
+static void oledStreamTask(void *arg) {
+  httpd_req_t *req = (httpd_req_t *)arg;
+  httpd_resp_set_type(req, "application/octet-stream");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  uint8_t *f = (uint8_t *)malloc(MIRROR_LEN);
+  uint32_t seen = 0, sentAt = 0;
+  bool first = true;
+  while (f) {
+    if (first || mirrorSeq != seen || millis() - sentAt > 2000) {
+      seen = mirrorCopy(f);
+      sentAt = millis();
+      first = false;
+      if (httpd_resp_send_chunk(req, (const char *)f, MIRROR_LEN) != ESP_OK) break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(15));
+  }
+  free(f);
+  {
+    Guard g;
+    oledViewers--;
+  }
+  httpd_req_async_handler_complete(req);
+  vTaskDelete(nullptr);
+}
+
+static esp_err_t oledStreamHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  {
+    Guard g;
+    if (oledViewers >= 3) return sendError(req, "503 Service Unavailable", "too_many_viewers");
+    oledViewers++;
+  }
+  httpd_req_t *copy = nullptr;
+  if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
+      xTaskCreatePinnedToCore(oledStreamTask, "oled_out", 4096, copy, 4, nullptr, 0) != pdPASS) {
+    Guard g;
+    oledViewers--;
+    if (copy) httpd_req_async_handler_complete(copy);
+    return ESP_FAIL;
+  }
+  return ESP_OK;
+}
+
 // ----- home Wi-Fi setup -----
 
 static void saveWifi(const char *ssid, const char *pass) {
@@ -2077,7 +2179,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
       prefs.putBool("aod", aodEnabled);
       if (!screenOn && fadeDir == 0 && aodEnabled != aodActive) {  // apply now if the screen is already off
         aodActive = aodEnabled;
-        if (oledOk) { if (aodActive) { oled.setContrast(0); oled.setPowerSave(0); } else oled.setPowerSave(1); }
+        if (oledOk) { if (aodActive) { oledContrast(0); oledPower(0); } else oledPower(1); }
       }
     }
     if (!in["preview"].isNull()) {
@@ -2172,6 +2274,8 @@ static void startHttp() {
     {.uri = "/api/camera/snapshot", .method = HTTP_GET, .handler = snapshotHandler},
     {.uri = "/api/camera/stream", .method = HTTP_GET, .handler = streamHandler},
     {.uri = "/api/history", .method = HTTP_GET, .handler = historyHandler},
+    {.uri = "/api/oled", .method = HTTP_GET, .handler = oledHandler},
+    {.uri = "/api/oled/stream", .method = HTTP_GET, .handler = oledStreamHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
@@ -2636,9 +2740,9 @@ static const char *cloudRun(JsonVariantConst cmd) {
 // {"id":n,"http":{"s":status,"t":type,"b":json}} (or "b64" for a JPEG). The hub checks the token here,
 // with the same lockout as the HTTP API, then calls its own API on 127.0.0.1, so every rule of the
 // handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
-// anyway), the Wi-Fi setup pages or the camera stream.
+// anyway), the Wi-Fi setup pages or the camera and OLED streams.
 static bool relayAllowed(const char *m, const char *p) {
-  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control"};
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled"};
   static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
   size_t n = strcspn(p, "?");
   auto in = [&](const char *const *list, size_t count) {
@@ -2945,7 +3049,7 @@ void setup() {
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
   ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
-  ArduinoOTA.onStart([] { histSaveNow = true; Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
+  ArduinoOTA.onStart([] { histSaveNow = true; Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oledShow(); });
   ArduinoOTA.begin();
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(camWatchTask, "cam_watch", 6144, nullptr, 2, nullptr, 0);
@@ -3094,16 +3198,16 @@ void loop() {
     uint8_t want = previewBright >= 0 ? previewBright : (autoBright && !editingBright) ? calBrightness(lightAvg) : manualBright;
     if (aodActive && ((aodSeconds && millis() - aodAt > aodSeconds * 1000UL) || !aodAllowedNow())) {
       aodActive = false;
-      if (oledOk) oled.setPowerSave(1);
+      if (oledOk) oledPower(1);
     }
     if (morphDir) {
       uint8_t v = (uint8_t)lroundf(want * (1 - morphT));
-      if (oledOk && v != curBright) { curBright = v; oled.setContrast(v); }
+      if (oledOk && v != curBright) { curBright = v; oledContrast(v); }
     } else if (fadeDir) {
       float t = min(1.0f, (millis() - fadeStart) / float(fadeDir > 0 ? FADE_IN_MS : FADE_OUT_MS));
       float e = fadeDir > 0 ? 1 - powf(1 - t, 3) : powf(1 - t, 3);  // ease-out cubic in, ease-in cubic out
       uint8_t v = (uint8_t)lroundf(want * e);
-      if (oledOk && v != curBright) { curBright = v; oled.setContrast(v); }
+      if (oledOk && v != curBright) { curBright = v; oledContrast(v); }
       if (t >= 1) {
         if (fadeDir < 0) {
           screenOn = false;
@@ -3112,14 +3216,14 @@ void loop() {
           aodForce = false;
           aodActive = aodEnabled && (aodForced || aodAllowedNow());
           aodAt = millis();
-          if (oledOk) { if (aodActive) oled.setContrast(0); else oled.setPowerSave(1); }
+          if (oledOk) { if (aodActive) oledContrast(0); else oledPower(1); }
           curBright = 0;
         }
         fadeDir = 0;
       }
     } else if (screenOn && oledOk && abs((int)want - (int)curBright) >= 2) {
       curBright = want;
-      oled.setContrast(want);
+      oledContrast(want);
     }
     if (screenOn && sleepSeconds && previewBright < 0 && !pairingActive() && staConfigured && uiMode != UI_DEV &&
         (int32_t)(millis() - screenWakeAt) > (int32_t)(sleepSeconds * 1000UL)) sleepScreen();  // screenWakeAt can be newer than `now`

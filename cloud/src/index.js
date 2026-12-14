@@ -31,7 +31,7 @@ const RELAY_TIMEOUT = 15_000; // ms; a week of history is ~70 KB from the hub
 const RELAY_MAX_BODY = 2048;  // bytes the app may POST
 // API calls the app may make from outside the home. Everything else (pairing, setup, stream) stays on the LAN.
 const RELAY = {
-  GET: ["/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control"],
+  GET: ["/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled"],
   POST: ["/api/output", "/api/thresholds", "/api/ghome", "/api/display"],
 };
 const RELAY_BAN_FAILS = 10;        // wrong tokens from one address ...

@@ -26,6 +26,23 @@ import javax.net.ssl.X509TrustManager
 class HttpException(val code: Int, message: String) : IOException(message)
 
 /**
+ * What the hub's OLED shows right now: the U8g2 buffer as the hub sent it to the panel (8 rows of 128
+ * bytes, each byte 8 pixels tall, bit 0 on top), the panel's contrast (0..255) and whether it is powered.
+ */
+class OledFrame(val power: Boolean, val level: Int, val seq: Int, val pixels: ByteArray) {
+    fun lit(x: Int, y: Int): Boolean = (pixels[(y shr 3) * 128 + x].toInt() shr (y and 7)) and 1 != 0
+
+    companion object {
+        const val LEN = 8 + 1024
+        fun parse(b: ByteArray): OledFrame? {
+            if (b.size < LEN || b[0] != 'O'.code.toByte() || b[1] != 'L'.code.toByte()) return null
+            val seq = (b[4].toInt() and 0xff) or ((b[5].toInt() and 0xff) shl 8) or ((b[6].toInt() and 0xff) shl 16) or ((b[7].toInt() and 0xff) shl 24)
+            return OledFrame(b[2].toInt() != 0, b[3].toInt() and 0xff, seq, b.copyOfRange(8, LEN))
+        }
+    }
+}
+
+/**
  * Thin HTTP client for the hub's REST API (plain HttpURLConnection, no extra libraries).
  * [base] is like "http://192.168.1.50" at home or "https://myhome.ddns.net:8443" through the router's
  * port forward. Every call except info/pair sends the bearer token.
@@ -121,6 +138,34 @@ class SentinelApi(
             c.disconnect()
         }
     }
+
+    /** One frame of the hub's OLED (works through the cloud relay too). */
+    suspend fun oledFrame(): OledFrame? = withContext(Dispatchers.IO) {
+        val c = open("/api/oled", 6000)
+        try {
+            if (c.responseCode != 200) throw HttpException(c.responseCode, "oled")
+            OledFrame.parse(c.inputStream.use { it.readBytes() })
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** The hub's OLED live: a frame each time the panel changes (animations included). Home network only. */
+    fun oledStream(): Flow<OledFrame> = flow {
+        val c = open("/api/oled/stream", 6000)
+        try {
+            if (c.responseCode != 200) throw HttpException(c.responseCode, "oled")
+            val input = BufferedInputStream(c.inputStream, 4 * OledFrame.LEN)
+            val buf = ByteArray(OledFrame.LEN)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                input.readFully(buf, buf.size)
+                OledFrame.parse(buf)?.let { emit(it) } ?: throw IOException("bad oled frame")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }.flowOn(Dispatchers.IO)
 
     /**
      * Live camera as a stream of decoded frames. The hub sends MJPEG:

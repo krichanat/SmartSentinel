@@ -68,6 +68,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import com.smartsentinel.data.OledFrame
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -133,7 +140,7 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
         ) {
             item(key = "preview") {
                 PreviewCard {
-                    OledPreview(st, aod = false)
+                    HubPanel(vm, st, aod = false)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(pageName(d.page), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FilledTonalButton(onClick = { vm.display("next" to true) }, enabled = d.on) {
@@ -288,7 +295,7 @@ fun AodScreen(vm: SentinelViewModel, nav: Nav) {
             contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 32.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item(key = "preview") { PreviewCard { OledPreview(st, aod = true) } }
+            item(key = "preview") { PreviewCard { HubPanel(vm, st, aod = true) } }
             item(key = "main") { MainSwitch(stringResource(R.string.aod_use), d.aod) { vm.display("aod" to it) } }
             item(key = "show") {
                 Column {
@@ -408,6 +415,52 @@ private fun pageName(page: Int): String = stringResource(
  * A drawing of what the OLED shows, from the hub's state (not a capture of the panel): white on black at
  * the panel's 2:1 shape. The main page is drawn for every page except the weather and network ones.
  */
+@Composable
+private fun HubPanel(vm: SentinelViewModel, st: HubState, aod: Boolean) {
+    val frames = remember(vm) { vm.oledFrames() }
+    val frame by frames.collectAsStateWithLifecycle(initialValue = null)
+    val f = frame
+    if (f != null) OledMirror(f, stringResource(if (aod) R.string.preview_aod_desc else R.string.preview_desc))
+    else OledPreview(st, aod)  // demo mode, or before the first frame arrives
+}
+
+// A 1.3" SH1106 panel: 128 x 64 pixels in an active area of 29.42 x 14.70 mm.
+private const val PANEL_W_MM = 29.42f
+private const val PANEL_H_MM = 14.70f
+
+/**
+ * The hub's OLED pixel for pixel, at the panel's real size on this phone's screen (from the display's
+ * dots per inch). Lit pixels are white; the panel's contrast becomes the brightness, so fades, the
+ * always-on dimming and every animation look the way they do on the desk.
+ */
+@Composable
+private fun OledMirror(frame: OledFrame, desc: String) {
+    val dm = LocalContext.current.resources.displayMetrics
+    val density = LocalDensity.current
+    val w = with(density) { (PANEL_W_MM * dm.xdpi / 25.4f).toDp() }
+    val h = with(density) { (PANEL_H_MM * dm.ydpi / 25.4f).toDp() }
+    val bmp = remember { android.graphics.Bitmap.createBitmap(128, 64, android.graphics.Bitmap.Config.ARGB_8888) }
+    val img = remember(bmp) { bmp.asImageBitmap() }
+    val px = remember { IntArray(128 * 64) }
+    for (y in 0 until 64) for (x in 0 until 128) px[y * 128 + x] = if (frame.lit(x, y)) -1 else 0xFF000000.toInt()
+    bmp.setPixels(px, 0, 128, 0, 0, 128, 64)
+    // SH1106 contrast 0 is dim but still lit; the panel is dark only when powered down.
+    val alpha = if (!frame.power) 0f else 0.35f + 0.65f * frame.level / 255f
+    val seq = frame.seq
+    Box(
+        Modifier.background(Color.Black, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp)
+            .semantics { contentDescription = desc },
+    ) {
+        Canvas(Modifier.size(w, h)) {
+            seq.hashCode()  // redraw on every frame: the bitmap object stays the same
+            drawImage(
+                img, dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                alpha = alpha, filterQuality = FilterQuality.None,
+            )
+        }
+    }
+}
+
 @Composable
 private fun OledPreview(st: HubState, aod: Boolean) {
     val d = st.display

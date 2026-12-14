@@ -52,6 +52,9 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
     fun connectHome() = viewModelScope.launch { repo.home.value.connect() }
     suspend fun snapshot(): Bitmap? = repo.snapshot()
+
+    /** The hub's OLED, frame by frame, while something collects it (the hub screen settings). */
+    fun oledFrames() = repo.oledFrames()
     suspend fun history(hours: Int) = repo.history(hours)
 
     private val _day = kotlinx.coroutines.flow.MutableStateFlow<com.smartsentinel.data.HistoryResponse?>(null)
