@@ -1,9 +1,12 @@
 package com.smartsentinel.data
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.serialization.Serializable
 
 /** JSON the hub returns from /api/state (see firmware/sentinel-hub, fillState()). */
 @Serializable
+@Immutable
 data class HubState(
     val fw: String = "",
     val uptime: Long = 0,
@@ -28,6 +31,7 @@ data class HubState(
 
 /** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
 @Serializable
+@Immutable
 data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0)
 
 /**
@@ -35,6 +39,7 @@ data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0)
  * QR payload "MT:...") are only sent while it is not in a home yet.
  */
 @Serializable
+@Immutable
 data class MatterInfo(
     val running: Boolean = false,
     val commissioned: Boolean = false,
@@ -48,6 +53,7 @@ data class MatterInfo(
 
 /** GET /api/history: rows of [unix time, desk °C, desk %RH, outdoor PM2.5, outdoor °C, outdoor %RH], nulls for gaps. */
 @Serializable
+@Immutable
 data class HistoryResponse(val interval: Int = 300, val points: List<List<Double?>> = emptyList())
 
 /**
@@ -56,6 +62,7 @@ data class HistoryResponse(val interval: Int = 300, val points: List<List<Double
  * [code] is the WMO weather code.
  */
 @Serializable
+@Immutable
 data class Weather(
     val on: Boolean = true,
     val auto: Boolean = true,
@@ -73,6 +80,7 @@ data class Weather(
  * [light] is the raw light-sensor reading (0..4095) and [cal] maps readings to brightness (1..255).
  */
 @Serializable
+@Immutable
 data class Display(
     val pageSeconds: Int = 4,
     val page: Int = 0,
@@ -119,9 +127,11 @@ data class Display(
 }
 
 @Serializable
+@Immutable
 data class CalPoint(val light: Int, val b: Int)
 
 @Serializable
+@Immutable
 data class Sensor(
     val temperature: Double? = null,
     val humidity: Double? = null,
@@ -130,6 +140,7 @@ data class Sensor(
 )
 
 @Serializable
+@Immutable
 data class HubOutput(
     val id: String,
     val name: String,
@@ -139,6 +150,7 @@ data class HubOutput(
 )
 
 @Serializable
+@Immutable
 data class Camera(
     val online: Boolean = false,
     val res: String? = null,
@@ -150,6 +162,7 @@ data class Camera(
 )
 
 @Serializable
+@Immutable
 data class Thresholds(
     val enabled: Boolean = true,
     val tempHigh: Double = 35.0,
@@ -161,6 +174,7 @@ data class Thresholds(
 )
 
 @Serializable
+@Immutable
 data class Wifi(
     val ssid: String = "",
     val connected: Boolean = false,
@@ -170,6 +184,7 @@ data class Wifi(
 )
 
 @Serializable
+@Immutable
 data class HubInfo(
     val name: String = "",
     val fw: String = "",
@@ -181,9 +196,11 @@ data class HubInfo(
 )
 
 @Serializable
+@Immutable
 data class EventsResponse(val events: List<HubEventDto> = emptyList())
 
 @Serializable
+@Immutable
 data class HubEventDto(
     val id: Long,
     val type: String,
@@ -194,9 +211,11 @@ data class HubEventDto(
 )
 
 /** An event with an absolute time, computed when it was fetched. */
+@Immutable
 data class HubEvent(val id: Long, val type: String, val active: Boolean, val value: Double, val atMillis: Long)
 
 @Serializable
+@Immutable
 data class PairResponse(val token: String = "", val mac: String = "", val tls: String = "", val error: String? = null)
 
 /** How the phone currently reaches the hub. */
@@ -214,6 +233,7 @@ sealed interface Link {
 }
 
 /** A device read from Google Home, as shown in the app and sent to the hub's OLED. */
+@Immutable
 data class HomeDevice(
     val id: String,
     val name: String,

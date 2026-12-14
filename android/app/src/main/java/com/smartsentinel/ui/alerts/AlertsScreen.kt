@@ -53,14 +53,14 @@ fun AlertsScreen(vm: SentinelViewModel) {
     val events by vm.events.collectAsStateWithLifecycle()
     val dir = LocalLayoutDirection.current
 
-    AppScaffold(title = stringResource(R.string.nav_alerts), subtitle = linkText(link)) { padding ->
+    AppScaffold(title = stringResource(R.string.nav_activity), subtitle = linkText(link)) { padding ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(360.dp),
             contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item {
+            item(key = "section1") {
                 Column {
                     SectionHeader(stringResource(R.string.limits))
                     val t = state?.thresholds
@@ -68,7 +68,7 @@ fun AlertsScreen(vm: SentinelViewModel) {
                     else LimitsEditor(t, link is Link.Online || link is Link.Demo) { vm.setThresholds(it) }
                 }
             }
-            item {
+            item(key = "section2") {
                 Column {
                     SectionHeader(stringResource(R.string.history))
                     if (events.isEmpty()) Text(stringResource(R.string.no_events), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)

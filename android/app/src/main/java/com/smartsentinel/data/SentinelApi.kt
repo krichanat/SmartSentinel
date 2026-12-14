@@ -126,7 +126,12 @@ class SentinelApi(private val base: String, private val token: String?, private 
             if (c.responseCode != 200) throw HttpException(c.responseCode, "stream")
             val input = BufferedInputStream(c.inputStream, 64 * 1024)
             var buf = ByteArray(64 * 1024)
-            val opts = BitmapFactory.Options().apply { inMutable = false }
+            // Decode into a ring of three reused bitmaps instead of allocating one per frame (fewer GC
+            // pauses while the live view runs). Three, so the frame being shown and the one just
+            // handed to the UI are never written while a new frame decodes.
+            val ring = arrayOfNulls<Bitmap>(3)
+            var slot = 0
+            val opts = BitmapFactory.Options().apply { inMutable = true }
             while (true) {
                 currentCoroutineContext().ensureActive()
                 var length = -1
@@ -137,7 +142,18 @@ class SentinelApi(private val base: String, private val token: String?, private 
                 }
                 if (buf.size < length) buf = ByteArray(length)
                 input.readFully(buf, length)
-                BitmapFactory.decodeByteArray(buf, 0, length, opts)?.let { emit(it) }
+                opts.inBitmap = ring[slot]
+                val bmp = try {
+                    BitmapFactory.decodeByteArray(buf, 0, length, opts)
+                } catch (_: IllegalArgumentException) {
+                    opts.inBitmap = null  // resolution changed: the old bitmap can't be reused
+                    BitmapFactory.decodeByteArray(buf, 0, length, opts)
+                }
+                if (bmp != null) {
+                    ring[slot] = bmp
+                    slot = (slot + 1) % ring.size
+                    emit(bmp)
+                }
             }
         } finally {
             c.disconnect()

@@ -54,14 +54,14 @@ fun DevicesScreen(vm: SentinelViewModel, nav: Nav) {
     val online = link is Link.Online || link is Link.Demo
     val dir = LocalLayoutDirection.current
 
-    AppScaffold(title = stringResource(R.string.nav_devices), subtitle = linkText(link)) { padding ->
+    AppScaffold(title = stringResource(R.string.nav_devices), subtitle = linkText(link), onBack = nav::back) { padding ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(360.dp),
             contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item {
+            item(key = "section1") {
                 Column {
                     SectionHeader(stringResource(R.string.group_hub))
                     val st = state
@@ -91,7 +91,7 @@ fun DevicesScreen(vm: SentinelViewModel, nav: Nav) {
                     }
                 }
             }
-            item {
+            item(key = "section2") {
                 Column {
                     SectionHeader(stringResource(R.string.group_google_home))
                     if (homeStatus == GoogleHomeBridge.Status.READY) {

@@ -19,16 +19,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ToggleOn
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.ToggleOn
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -80,10 +76,8 @@ import kotlin.reflect.KClass
 private data class TopLevel(val route: Any, val cls: KClass<*>, val label: Int, val icon: ImageVector, val selectedIcon: ImageVector)
 
 private val topLevels = listOf(
-    TopLevel(HomeRoute, HomeRoute::class, R.string.nav_home, Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
-    TopLevel(CameraRoute, CameraRoute::class, R.string.nav_camera, Icons.Outlined.Videocam, Icons.Filled.Videocam),
-    TopLevel(DevicesRoute, DevicesRoute::class, R.string.nav_devices, Icons.Outlined.ToggleOn, Icons.Filled.ToggleOn),
-    TopLevel(AlertsRoute, AlertsRoute::class, R.string.nav_alerts, Icons.Outlined.Notifications, Icons.Filled.Notifications),
+    TopLevel(HomeRoute, HomeRoute::class, R.string.nav_home, Icons.Outlined.Home, Icons.Filled.Home),
+    TopLevel(AlertsRoute, AlertsRoute::class, R.string.nav_activity, Icons.Outlined.Notifications, Icons.Filled.Notifications),
     TopLevel(SettingsRoute, SettingsRoute::class, R.string.nav_settings, Icons.Outlined.Settings, Icons.Filled.Settings),
 )
 
@@ -92,6 +86,8 @@ class Nav(private val c: NavHostController) {
     fun back() { c.popBackStack() }
     fun pair() = c.navigate(PairRoute) { launchSingleTop = true }
     fun history(metric: String = "temp") = c.navigate(HistoryRoute(metric)) { launchSingleTop = true }
+    fun camera() = c.navigate(CameraRoute) { launchSingleTop = true }
+    fun devices() = c.navigate(DevicesRoute) { launchSingleTop = true }
     fun googleHome() = c.navigate(GoogleHomeRoute) { launchSingleTop = true }
     fun tab(route: Any) = c.navigate(route) {
         popUpTo(c.graph.findStartDestination().id) { saveState = true }
@@ -131,10 +127,15 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
     }
 
     val host = @Composable { modifier: Modifier ->
-        // Material 3 transition patterns, using Google's own transition specs from material3:
-        // top-level destinations (navigation bar / rail) → fade through; going deeper and back →
-        // horizontal shared axis (forward / backward). Cards that open a page also share their bounds
-        // with it (container transform, see components/Transitions.kt).
+        // Material 3 transition patterns (m3.material.io/styles/motion/transitions/applying-transitions),
+        // using Google's own specs from material3:
+        //  - top level (navigation bar / rail): a quick fade, out then in (fade through);
+        //  - forward and backward (going deeper and back): the Android default, a short horizontal
+        //    shared-axis slide with fade, no bounce ("common transitions should not use bouncy springs");
+        //  - container transform only for the one hero moment, the camera card opening the live view
+        //    (components/Transitions.kt).
+        // With "Remove animations" on, Android sets the animator duration scale to 0 and Compose
+        // finishes these at once, as the guidance asks for reduced motion.
         fun AnimatedContentTransitionScope<NavBackStackEntry>.peers() =
             topLevels.any { initialState.destination.hasRoute(it.cls) } && topLevels.any { targetState.destination.hasRoute(it.cls) }
         SharedTransitionLayout(modifier) {
@@ -148,7 +149,7 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
                     popExitTransition = { if (peers()) FadeThroughNavigationTransitions.transform().initialContentExit else HorizontalSharedAxisNavigationTransitions.backwardTransform().initialContentExit },
                 ) {
                     composable<HomeRoute> { Dest(this) { HomeScreen(vm, nav) } }
-                    composable<CameraRoute> { Dest(this) { CameraScreen(vm) } }
+                    composable<CameraRoute> { Dest(this) { CameraScreen(vm, nav) } }
                     composable<DevicesRoute> { Dest(this) { DevicesScreen(vm, nav) } }
                     composable<AlertsRoute> { Dest(this) { AlertsScreen(vm) } }
                     composable<SettingsRoute> { Dest(this) { SettingsScreen(vm, nav) } }

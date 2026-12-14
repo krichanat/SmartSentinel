@@ -2,16 +2,16 @@ package com.smartsentinel.ui.home
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,11 +22,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Air
-import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingFlat
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ToggleOn
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,40 +52,54 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartsentinel.R
+import com.smartsentinel.data.Air
+import com.smartsentinel.data.Camera
+import com.smartsentinel.data.HistoryResponse
 import com.smartsentinel.data.HubState
 import com.smartsentinel.data.Link
+import com.smartsentinel.data.Thresholds
+import com.smartsentinel.data.Weather
 import com.smartsentinel.ghome.GoogleHomeBridge
-import com.smartsentinel.ui.CameraRoute
-import com.smartsentinel.ui.DevicesRoute
+import com.smartsentinel.ui.AlertsRoute
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.SettingsRoute
 import com.smartsentinel.ui.alertLabel
 import com.smartsentinel.ui.components.AppScaffold
 import com.smartsentinel.ui.components.LinkChip
+import com.smartsentinel.ui.components.containerTransform
 import com.smartsentinel.ui.components.linkText
 import com.smartsentinel.ui.devices.HomeDevicesList
 import com.smartsentinel.ui.devices.HubOutputsList
-import kotlinx.coroutines.delay
-import androidx.compose.foundation.background
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.toShape
-import com.smartsentinel.data.HistoryResponse
-import com.smartsentinel.ui.components.containerTransform
 import com.smartsentinel.ui.ghome.GoogleHomeConnect
-import com.smartsentinel.ui.history.ChartLine
+import com.smartsentinel.ui.history.CardHeader
+import com.smartsentinel.ui.history.HourlyRow
 import com.smartsentinel.ui.history.Metric
-import com.smartsentinel.ui.history.MetricChart
-import com.smartsentinel.ui.history.series
+import com.smartsentinel.ui.history.StatusLine
+import com.smartsentinel.ui.history.buckets
+import com.smartsentinel.ui.history.hourChange
+import com.smartsentinel.ui.history.statusText
+import com.smartsentinel.ui.history.tabular
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 /**
- * Dashboard, arranged like a Material "operations dashboard": the question "is everything OK?" is
- * answered first by one hero card, then each reading is a card with its value now and a small 24-hour
- * line (a simplified chart). Tapping a reading opens its detail page with a container transform.
- * Cards flow into an adaptive grid (2 readings side by side on a phone, more columns on tablets).
+ * Home, laid out like Google's Pixel Weather detail screen (M3 Expressive), the closest Google app to
+ * "readings of one place":
+ *  1. the room temperature as the single large focal point, its status in words, and the other
+ *     readings in one line under it (Pixel Weather: temperature, condition, feels like, high/low);
+ *  2. a warning card in the error container, only while something is wrong;
+ *  3. a one-sentence insight (Pixel Weather's "Weather insight");
+ *  4. the last 24 hours as a row of values (its hourly forecast card);
+ *  5. one full-width card per other reading;
+ *  6. the camera as a large media card (Google Home's camera card), the app's one container transform;
+ *  7. devices, with Google Home's own devices and the connect button.
+ * M3 feed layout: one column on phones (cards fill the width), more columns from about 720dp.
+ * Every item has a key and a content type so the grid can reuse and skip items.
  */
 @Composable
 fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
@@ -92,8 +109,9 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
     val bridge by vm.home.collectAsStateWithLifecycle()
     val homeDevices by bridge.devices.collectAsStateWithLifecycle()
     val homeStatus by bridge.status.collectAsStateWithLifecycle()
-    LaunchedEffect(state != null) {
-        while (state != null) { vm.refreshDay(); delay(5 * 60_000L) }  // the hub stores a point every 5 minutes
+    val hasState = state != null
+    LaunchedEffect(hasState) {
+        while (hasState) { vm.refreshDay(); delay(5 * 60_000L) }  // the hub stores a point every 5 minutes
     }
 
     AppScaffold(title = stringResource(R.string.app_name), subtitle = linkText(link)) { padding ->
@@ -104,31 +122,45 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
         }
         val online = link is Link.Online || link is Link.Demo
         val dir = LocalLayoutDirection.current
+        val hours = remember(day) { day?.buckets(Metric.TEMP.col, daily = false)?.takeLast(24) }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(160.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 24.dp),
+            columns = GridCells.Adaptive(360.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding(), bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }) { StatusCard(st, link) { nav.tab(SettingsRoute) } }
-            item { MetricCard(Metric.TEMP, st, day) { nav.history(Metric.TEMP.key) } }
-            item { MetricCard(Metric.HUM, st, day) { nav.history(Metric.HUM.key) } }
-            item(span = { GridItemSpan(maxLineSpan) }) { MetricCard(Metric.PM, st, day) { nav.history(Metric.PM.key) } }
-            item(span = { GridItemSpan(maxLineSpan) }) { CameraCard(vm, st, onOpen = { nav.tab(CameraRoute) }) }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                DashCard(stringResource(R.string.card_devices), onClick = { nav.tab(DevicesRoute) }) {
-                    HubOutputsList(st.outputs, null, online) { id, on -> vm.setOutput(id, on) }
+            item(key = "hero", contentType = "hero", span = { GridItemSpan(maxLineSpan) }) {
+                Hero(st.sensor.temperature, st.sensor.humidity, st.thresholds, st.weather, link,
+                    onOpen = { nav.history(Metric.TEMP.key) }, onLink = { nav.tab(SettingsRoute) })
+            }
+            if (st.alerts.isNotEmpty()) item(key = "alerts", contentType = "alerts", span = { GridItemSpan(maxLineSpan) }) {
+                AlertCard(st.alerts) { nav.tab(AlertsRoute) }
+            }
+            val change = day?.hourChange(Metric.TEMP.col)
+            if (change != null) item(key = "insight", contentType = "card") { InsightCard(change) }
+            if (!hours.isNullOrEmpty()) item(key = "hourly", contentType = "card") {
+                ReadingCard(Icons.Filled.Schedule, stringResource(R.string.card_hourly), onClick = { nav.history(Metric.TEMP.key) }) {
+                    HourlyRow(Metric.TEMP, hours, Metric.TEMP.normalRange(st))
                 }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                DashCard(stringResource(R.string.card_google_home), onClick = nav::googleHome) {
-                    if (homeStatus == GoogleHomeBridge.Status.READY) {
-                        if (homeDevices.isEmpty()) Text(stringResource(R.string.gh_no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else HomeDevicesList(homeDevices.take(4)) { id, on -> vm.setHomeDevice(id, on) }
-                    } else {
-                        Text(stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        GoogleHomeConnect(homeStatus, vm::connectHome, Modifier.padding(top = 12.dp))
+            item(key = "hum", contentType = "reading") { MetricCard(Metric.HUM, st.sensor.humidity, st.thresholds, null) { nav.history(Metric.HUM.key) } }
+            item(key = "pm", contentType = "reading") { MetricCard(Metric.PM, st.air?.pm25, st.thresholds, st.air) { nav.history(Metric.PM.key) } }
+            item(key = "camera", contentType = "camera") { CameraCard(vm, st.camera, onOpen = nav::camera) }
+            item(key = "devices", contentType = "devices") {
+                ReadingCard(Icons.Filled.ToggleOn, stringResource(R.string.card_devices)) {
+                    Column(Modifier.padding(horizontal = 0.dp)) {
+                        HubOutputsList(st.outputs, null, online) { id, on -> vm.setOutput(id, on) }
+                        if (homeStatus == GoogleHomeBridge.Status.READY) {
+                            if (homeDevices.isNotEmpty()) HomeDevicesList(homeDevices.take(4)) { id, on -> vm.setHomeDevice(id, on) }
+                        } else {
+                            Text(
+                                stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            GoogleHomeConnect(homeStatus, vm::connectHome, Modifier.padding(horizontal = 16.dp))
+                        }
+                        TextButton(onClick = nav::devices, modifier = Modifier.padding(start = 4.dp, top = 4.dp)) { Text(stringResource(R.string.see_all_devices)) }
                     }
                 }
             }
@@ -161,11 +193,80 @@ private fun NoHub(link: Link, padding: PaddingValues, onPair: () -> Unit, onDemo
     }
 }
 
+/**
+ * The top of the screen: room temperature in emphasized display type with tabular figures, the status
+ * with an icon, then humidity and the outdoor temperature in one quiet line, and the connection chip.
+ */
 @Composable
-private fun DashCard(title: String, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
-    val body = @Composable {
+private fun Hero(temp: Double?, hum: Double?, th: Thresholds, weather: Weather, link: Link, onOpen: () -> Unit, onLink: () -> Unit) {
+    val range = th.tempLow..th.tempHigh
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Card(
+            onClick = onOpen,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (temp != null) StatusLine(Metric.TEMP, temp, range, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    temp?.let { Metric.TEMP.format(it) + "°" } ?: "--",
+                    style = MaterialTheme.typography.displayLargeEmphasized.tabular(),
+                )
+                val line = listOfNotNull(
+                    stringResource(R.string.in_room),
+                    hum?.let { stringResource(R.string.humidity) + " " + Metric.HUM.format(it) + "%" },
+                    weather.temp?.let { stringResource(R.string.outside_temp, "%.0f".format(it)) },
+                ).joinToString(" · ")
+                Text(line, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        LinkChip(link, onLink)
+    }
+}
+
+/** Shown only while the hub reports a problem: the error container makes it stand out (Pixel Weather). */
+@Composable
+private fun AlertCard(alerts: List<String>, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.card_attention), style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(8.dp))
+            alerts.forEach { Text(alertLabel(context, it), style = MaterialTheme.typography.titleMedium) }
+        }
+    }
+}
+
+/** One sentence about the last hour, like Pixel Weather's insight card. */
+@Composable
+private fun InsightCard(change: Double) {
+    val steady = abs(change) < 0.3
+    val icon = when { steady -> Icons.AutoMirrored.Filled.TrendingFlat; change > 0 -> Icons.AutoMirrored.Filled.TrendingUp; else -> Icons.AutoMirrored.Filled.TrendingDown }
+    val text = when {
+        steady -> stringResource(R.string.insight_steady)
+        change > 0 -> stringResource(R.string.insight_up, Metric.TEMP.format(change))
+        else -> stringResource(R.string.insight_down, Metric.TEMP.format(-change))
+    }
+    ReadingCard(icon, stringResource(R.string.card_insight)) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 16.dp))
+    }
+}
+
+/** Full-width card with a small header, the pattern of Pixel Weather's detail cards. */
+@Composable
+private fun ReadingCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val body = @Composable {
+        Column(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+            CardHeader(icon, title, Modifier.padding(horizontal = 16.dp))
             Spacer(Modifier.height(12.dp))
             content()
         }
@@ -175,40 +276,24 @@ private fun DashCard(title: String, onClick: (() -> Unit)? = null, content: @Com
     else Card(colors = colors, modifier = Modifier.fillMaxWidth()) { body() }
 }
 
-/**
- * The one hero moment of the app (M3 Expressive tactics: emphasized type, a shape from the Material
- * shape library, the brightest container): the overall state in a few words.
- */
+/** One reading: value now in emphasized type and its status with an icon. Opens its detail page. */
 @Composable
-private fun StatusCard(st: HubState, link: Link, onLink: () -> Unit) {
-    val context = LocalContext.current
-    val alert = st.alerts.isNotEmpty()
-    val container = if (alert) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-    val content = if (alert) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-    Card(colors = CardDefaults.cardColors(containerColor = container, contentColor = content), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(56.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (alert) Icons.Filled.Warning else Icons.Filled.CheckCircle, contentDescription = null,
-                    tint = if (alert) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
-                )
+private fun MetricCard(metric: Metric, value: Double?, th: Thresholds, air: Air?, onOpen: () -> Unit) {
+    val range = when (metric) { Metric.TEMP -> th.tempLow..th.tempHigh; Metric.HUM -> th.humLow..th.humHigh; Metric.PM -> null }
+    ReadingCard(metric.icon, stringResource(metric.title), onClick = onOpen) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displaySmallEmphasized.tabular())
+                Text(metric.unit, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
             }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (alert) st.alerts.joinToString(" · ") { alertLabel(context, it) } else stringResource(R.string.all_clear),
-                    style = MaterialTheme.typography.headlineSmallEmphasized,
-                )
-                Text(
-                    stringResource(if (alert) R.string.status_alert_body else R.string.status_ok_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+            Spacer(Modifier.height(4.dp))
+            if (value != null) StatusLine(metric, value, range, statusText(metric, value, range), MaterialTheme.typography.titleSmall)
+            else if (metric == Metric.PM) Text(stringResource(R.string.air_none), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (metric == Metric.PM && air != null) Text(
+                stringResource(R.string.pm_source), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
+            )
         }
-        Row(Modifier.padding(start = 16.dp, bottom = 12.dp)) { LinkChip(link, onLink) }
     }
 }
 
@@ -222,88 +307,38 @@ fun pmLevel(pm: Double): Int = when {
 }
 
 /**
- * One reading: label, value now (emphasized display type), a short status with an icon, and the last
- * 24 hours as a simplified line (no axes; the detail page has the full chart).
+ * The camera as a large media card, as in Google Home. A still refreshes every 5 s (cheaper than video
+ * on the dashboard); tapping it expands the card into the live view with a container transform, the
+ * app's single hero transition (M3: reserve container transform for hero moments).
  */
 @Composable
-private fun MetricCard(metric: Metric, st: HubState, day: HistoryResponse?, onOpen: () -> Unit) {
-    val value = metric.current(st)
-    Card(
-        onClick = onOpen,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.fillMaxWidth().containerTransform("metric-${metric.key}"),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(metric.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(metric.title), style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displayMediumEmphasized)
-                Text(metric.unit, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 2.dp, bottom = 8.dp))
-            }
-            if (value != null) {
-                val range = metric.normalRange(st)
-                val (ok, text) = when {
-                    metric == Metric.PM -> (value <= 37.5) to stringResource(pmLevel(value))
-                    range == null -> true to ""
-                    value > range.endInclusive -> false to stringResource(R.string.metric_short_high)
-                    value < range.start -> false to stringResource(R.string.metric_short_low)
-                    else -> true to stringResource(R.string.metric_short_normal)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning, contentDescription = null,
-                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                }
-            } else if (metric == Metric.PM) {
-                Text(stringResource(R.string.air_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (metric == Metric.PM && st.weather.temp != null) {
-                Text(
-                    listOf(stringResource(R.string.outside_temp, "%.0f".format(st.weather.temp)), st.weather.place).filter { it.isNotEmpty() }.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            val line = day?.series(metric.col)
-            if (line != null && !line.isEmpty) {
-                Spacer(Modifier.height(8.dp))
-                MetricChart(
-                    lines = listOf(ChartLine(line, MaterialTheme.colorScheme.primary, "", emphasized = true)),
-                    metric = metric, week = false, compact = true, height = 48.dp,
-                    limit = metric.limit,
-                )
-            }
-        }
-    }
-}
-
-/** Camera thumbnail: a still refreshed every 5 s (cheaper than streaming video on the dashboard). */
-@Composable
-private fun CameraCard(vm: SentinelViewModel, st: HubState, onOpen: () -> Unit) {
+private fun CameraCard(vm: SentinelViewModel, cam: Camera, onOpen: () -> Unit) {
     var frame by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(st.camera.online) {
-        while (st.camera.online) {
+    LaunchedEffect(cam.online) {
+        while (cam.online) {
             vm.snapshot()?.let { frame = it }
             delay(5000)
         }
     }
-    DashCard(stringResource(R.string.card_camera), onClick = onOpen) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(MaterialTheme.shapes.large),
-            contentAlignment = Alignment.Center,
-        ) {
-            val f = frame
-            when {
-                !st.camera.online -> Text(stringResource(R.string.camera_offline), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                f == null -> ContainedLoadingIndicator()
-                else -> Image(f.asImageBitmap(), contentDescription = stringResource(R.string.camera_view), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth().containerTransform("camera"),
+    ) {
+        Column(Modifier.padding(vertical = 16.dp)) {
+            CardHeader(Icons.Filled.Videocam, stringResource(R.string.card_camera), Modifier.padding(horizontal = 16.dp))
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier.padding(horizontal = 12.dp).fillMaxWidth().aspectRatio(4f / 3f).clip(MaterialTheme.shapes.large)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                val f = frame
+                when {
+                    !cam.online -> Text(stringResource(R.string.camera_offline), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    f == null -> ContainedLoadingIndicator()
+                    else -> Image(f.asImageBitmap(), contentDescription = stringResource(R.string.camera_view), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
             }
         }
     }

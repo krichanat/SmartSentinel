@@ -5,6 +5,7 @@ firmware/*/build/
 android/.gradle/
 android/build/
 android/app/build/
+android/baselineprofile/build/
 android/local.properties
 android/.kotlin/
 .idea/

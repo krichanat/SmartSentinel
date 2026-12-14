@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    // Baseline Profile: ahead-of-time compiles the code that startup, scrolling and navigation use,
+    // so the first frames are not interpreted or JIT-compiled (developer.android.com/topic/performance/baselineprofiles).
+    id("androidx.baselineprofile")
 }
 
 android {
@@ -56,6 +59,8 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    baselineProfile(project(":baselineprofile"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -73,7 +78,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.datastore:datastore-preferences:1.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-    implementation("com.patrykandpatrick.vico:compose-m3:3.4.0")
     // Google Home APIs 1.12 (also carries the Matter commissioning API used by the Google Home screen).
     implementation("com.google.android.gms:play-services-home:17.12.0")
     implementation("com.google.android.gms:play-services-home-types:17.12.0")

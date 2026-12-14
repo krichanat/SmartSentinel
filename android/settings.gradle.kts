@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SmartSentinel"
 include(":app")
+include(":baselineprofile")

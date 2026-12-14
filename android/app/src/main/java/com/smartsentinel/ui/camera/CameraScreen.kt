@@ -63,6 +63,7 @@ import com.smartsentinel.R
 import com.smartsentinel.data.Link
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
+import com.smartsentinel.ui.components.containerTransform
 import com.smartsentinel.ui.components.SectionHeader
 import com.smartsentinel.ui.components.linkText
 import kotlinx.coroutines.CancellationException
@@ -79,7 +80,7 @@ private val RESOLUTIONS = listOf("qvga" to "240p", "vga" to "480p", "svga" to "6
  * supporting pane beside the video; on compact windows the pane is hidden and the controls follow the video.
  */
 @Composable
-fun CameraScreen(vm: SentinelViewModel) {
+fun CameraScreen(vm: SentinelViewModel, nav: com.smartsentinel.ui.Nav) {
     val link by vm.link.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
     val navigator = rememberSupportingPaneScaffoldNavigator()
@@ -119,7 +120,7 @@ fun CameraScreen(vm: SentinelViewModel) {
         snackbar.showSnackbar(context.getString(if (ok) R.string.snapshot_saved else R.string.snapshot_failed))
     }
 
-    AppScaffold(title = stringResource(R.string.nav_camera), subtitle = linkText(link), snackbar = snackbar) { padding ->
+    AppScaffold(title = stringResource(R.string.nav_camera), subtitle = linkText(link), snackbar = snackbar, onBack = nav::back, modifier = Modifier.containerTransform("camera")) { padding ->
         val controlsBeside = navigator.scaffoldValue[SupportingPaneScaffoldRole.Supporting] != PaneAdaptedValue.Hidden
         SupportingPaneScaffold(
             directive = navigator.scaffoldDirective,

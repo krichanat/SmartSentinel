@@ -16,15 +16,6 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
                                 camera 192.168.4.2 :80 / stream :81 (X-Sentinel-Key)
 ```
 
-<p align="center">
-  <img src="screenshots/phone_20x9_native_1_home.png" width="24%" alt="Home">
-  <img src="screenshots/phone_20x9_native_2_camera.png" width="24%" alt="Camera">
-  <img src="screenshots/phone_20x9_native_3_devices.png" width="24%" alt="Devices">
-  <img src="screenshots/phone_20x9_native_5_settings.png" width="24%" alt="Settings">
-</p>
-
-<sub>Screenshots are from before the dashboard redesign of December 2026. More sizes (tablets, landscape, 16:9 to 21:9) are in [screenshots/](screenshots).</sub>
-
 ## Contents
 
 - [Features](#features)
@@ -70,15 +61,24 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 - The hub checks on its own, even with the phone off.
 - It blinks the RGB LED (optional), shows the alert on the screen and notifies the phone.
 
-**App:** five tabs.
-- **Home:** an at-a-glance dashboard. One status card says whether everything is fine. Temperature, humidity and outdoor PM2.5 cards each show the value now and a small 24-hour line. Tap a card to open its detail page, which has:
+**App:** three tabs (Home, Activity, Settings), laid out after Google's own M3 Expressive apps.
+- **Home** (the layout of Pixel Weather's detail screen):
+  - the room temperature, large, with its status in words;
+  - a warning card while something is wrong;
+  - a one-line summary of the last hour;
+  - the last 24 hours as a row of hourly values;
+  - humidity and outdoor PM2.5 cards;
+  - the camera card;
+  - devices, including Google Home's.
+- **Reading detail:** tap any reading. It shows:
   - the value now;
-  - 24-hour and 7-day charts, with the normal range shaded and the Thai PM2.5 standard drawn as a line;
-  - press and hold on the chart to read any point;
-  - the highest, lowest and average values.
-- **Camera:** live view, snapshot, flip and mirror, resolution.
-- **Devices:** RGB LED colour, two GPIO outputs, camera light, Google Home.
-- **Alerts:** limits and history.
+  - 24 hours as hourly values;
+  - 7 days as daily low–high ranges;
+  - indoor next to outdoor;
+  - highest, lowest and average.
+- **Camera** (opened from its card): live view, snapshot, flip and mirror, resolution.
+- **Devices** (opened from Home): RGB LED colour, two GPIO outputs, camera light, Google Home.
+- **Activity:** alert limits and history.
 - **Settings:** hub screen, weather location, AOD, brightness calibration, connection, notifications, language, and a demo mode that needs no hardware.
 
 **Weather.** [Open-Meteo](https://open-meteo.com/), with no API key needed.
@@ -143,10 +143,17 @@ Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wi
    $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
    ```
 
-4. **Build the Android app** (JDK 17 or later):
+4. **Build the Android app** (JDK 17 or later). Use a release build to judge smoothness; debug Compose builds are much slower:
 
    ```bash
-   cd android && ./gradlew :app:assembleDebug
+   cd android && ./gradlew :app:assembleRelease
+   ```
+
+   With a phone connected over adb you can also generate the Baseline Profile, and measure frame timings with and without it:
+
+   ```bash
+   ./gradlew :app:generateBaselineProfile
+   ./gradlew :baselineprofile:connectedBenchmarkReleaseAndroidTest
    ```
 
 **Hub serial commands** (115200 baud):

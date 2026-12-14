@@ -153,28 +153,45 @@
   - โหมดตัวอย่าง (demo) สร้างข้อมูลปลอมให้ลองแอปได้โดยไม่ต้องมีบอร์ด
 
 ### หน้าใหม่
-- **หน้าละเอียดของแต่ละค่า** (`history/`) ทำตามคู่มือ data visualization ของ Material (m2.material.io/design/communication/data-visualization):
-  - `Metric.kt`: ค่าที่วัดได้ 3 อย่าง (อุณหภูมิ ความชื้น PM2.5) แต่ละอย่างมีคอลัมน์ใน `/api/history` หน่วย และช่วงปกติ
-  - `MetricChart.kt`: กราฟเส้น Vico
-    - เส้นหลักใช้สี primary เส้นนอกบ้านเป็นสีกลางแบบเส้นประ
-    - ช่วงปกติเป็นแถบ (`HorizontalBox`) และมาตรฐาน PM2.5 37.5 เป็นเส้น (`HorizontalLine`)
-    - แตะค้างแล้วขึ้นเวลากับค่า (marker)
-    - โหมด `compact` เป็นเส้นเล็กไม่มีแกน ใช้บนการ์ดหน้าแรก
-  - `HistoryScreen.kt`: เรียงจากบนลงล่างเป็น
-    1. ค่าตอนนี้ (`displayLargeEmphasized`)
-    2. สถานะ (ไอคอนคู่กับข้อความ ไม่ใช้สีอย่างเดียว)
-    3. ปุ่ม 24 ชม./7 วัน
-    4. legend เหนือกราฟ
-    5. กราฟ
-    6. สูงสุด ต่ำสุด เฉลี่ย พร้อมเวลา (`SegmentedListItem`)
-- **การเปลี่ยนหน้า** (`AppNav.kt`, `components/Transitions.kt`) ใช้ transition patterns ของ M3:
-  - สลับแท็บใช้ `FadeThroughNavigationTransitions`
-  - เข้าหน้าลึกขึ้นหรือย้อนกลับใช้ `HorizontalSharedAxisNavigationTransitions` (ทั้งสองตัวมาจาก material3 1.6.0-alpha02)
-  - การ์ดที่เปิดหน้าใหม่ใช้ container transform ผ่าน `SharedTransitionLayout` + `sharedBounds`
-- **หน้าแรก** (`home/HomeScreen.kt`):
-  - การ์ดสถานะเป็น hero moment หนึ่งจุด ใช้ `MaterialShapes.Cookie9Sided` และตัวอักษร emphasized
-  - การ์ดค่าแต่ละตัวมีค่าตอนนี้กับเส้น 24 ชม.
-  - การ์ด Google Home มีปุ่มเชื่อมในตัว
+- **ที่มาของดีไซน์:**
+  - สรุปคู่มือ Google ทุกหน้าที่ใช้อยู่ใน `docs/design/notes.md`
+  - แบบที่เลือกใช้ (A ทั้ง 3 หัวข้อ) อยู่ใน `docs/design/moodboard.html`
+- **โครงแอป** (`AppNav.kt`):
+  - มี 3 แท็บ: หน้าหลัก, กิจกรรม, ตั้งค่า (แบบ Google Home)
+  - กล้องกับอุปกรณ์เป็นหน้าที่เปิดจากการ์ด
+- **การเปลี่ยนหน้า** ตามหน้า Applying transitions ของ M3:
+  - สลับแท็บใช้ fade through
+  - เข้าหน้าลึกใช้ forward/backward มาตรฐานของ Android (`HorizontalSharedAxisNavigationTransitions`) ไม่เด้ง
+  - container transform ใช้จุดเดียวคือการ์ดกล้อง → ภาพสด (`components/Transitions.kt`) เพราะคู่มือให้ใช้กับ hero เท่านั้น
+  - ถ้าเปิด "ปิดภาพเคลื่อนไหว" ในเครื่อง Compose จะข้าม animation ทั้งหมดเอง
+- **หน้าแรก** (`home/HomeScreen.kt`) เรียงแบบหน้ารายละเอียดของ Pixel Weather:
+  - `Hero`: อุณหภูมิตัวใหญ่ใช้ `displayLargeEmphasized` กับ tabular figures
+  - `AlertCard`: การ์ดสี error container ขึ้นเฉพาะตอนมีปัญหา
+  - `InsightCard`: ประโยคสรุปจาก `hourChange()`
+  - การ์ดรายชั่วโมง
+  - `MetricCard`: ความชื้นกับ PM2.5
+  - `CameraCard`
+  - การ์ดอุปกรณ์
+  - **Grid:** `GridCells.Adaptive(360.dp)` ทำให้มือถือเป็นคอลัมน์เดียวตาม feed layout แบบ compact
+  - **Item:** ทุกตัวมี `key` กับ `contentType`
+- **ชิ้นส่วนแสดงค่า** (`history/Readings.kt`):
+  - `HourlyRow`: แถวรายชั่วโมงแบบ Pixel Weather
+    - ใช้ `reverseLayout` ให้ "ตอนนี้" อยู่ท้ายแถวและเห็นก่อน
+    - ค่านอกช่วงปกติเป็นสีแดงคู่กับไอคอน
+  - `DailyRanges`: แถวรายวันแบบพยากรณ์ 10 วัน มีแถบต่ำสุดถึงสูงสุดวาดด้วย Canvas
+  - `StatusLine`: ไอคอนคู่กับข้อความเสมอ ไม่ใช้สีอย่างเดียว
+  - `tabular()`: เปิด font feature `tnum` ให้ตัวเลขไม่ขยับ
+- **ข้อมูล** (`history/Metric.kt`):
+  - `buckets()`: รวมจุดทุก 5 นาทีเป็นรายชั่วโมงหรือรายวันตามเขตเวลาในเครื่อง
+  - `hourChange()`: ส่วนต่างของค่าในชั่วโมงล่าสุด
+  - `level()`: บอกว่าค่าปกติ สูง หรือต่ำ
+- **หน้ารายละเอียด** (`history/HistoryScreen.kt`):
+  - สลับ 24 ชม./7 วันด้วย connected button group (`ToggleButton` + `ButtonGroupDefaults.connected*ButtonShapes()`) แทน segmented button ที่ M3 เลิกแนะนำแล้ว
+  - เอา Vico ออกจากโปรเจกต์ เพราะไม่ใช้กราฟเส้นแล้ว
+- **ความลื่น:**
+  - **Model:** ทุกคลาสใน `data/Models.kt` มี `@Immutable` ให้ Compose เทียบค่าด้วย `equals()` แล้วข้ามส่วนที่ไม่เปลี่ยน
+  - **กล้อง:** `SentinelApi.stream()` ถอดรหัสภาพลง Bitmap 3 ใบที่ใช้วนซ้ำ (`inBitmap`) แทนการสร้างใหม่ทุกเฟรม
+  - **Baseline Profile:** โมดูล `:baselineprofile` (`BaselineProfileGenerator`) ใช้สร้าง profile ส่วน `HomeScrollBenchmark` วัดเวลาต่อเฟรมแบบมีและไม่มี profile ทั้งสองต้องต่อมือถือจริงผ่าน adb
 - `ghome/GoogleHomeScreen.kt`: ปุ่มเพิ่มเรียก `Matter.getCommissioningClient(context).commissionDevice()` พร้อม `setOnboardingPayload` (จาก QR ที่ตัวหลักส่งมา) แล้วเปิดหน้าของ Play services ด้วย `StartIntentSenderForResult`, ปุ่มรีเซ็ตมี `AlertDialog` ยืนยัน
 - `settings/WeatherSettings.kt`: "ใช้ตำแหน่งของโทรศัพท์" ใช้ `LocationManager.getCurrentLocation` (ตำแหน่งคร่าวๆ) แล้วตั้งชื่อด้วย `Geocoder` แบบ listener (API 33)
 

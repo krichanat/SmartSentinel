@@ -308,12 +308,21 @@
     <string name="metric_normal">Normal · alert below %1$s or above %2$s %3$s</string>
     <string name="metric_above">Above your range (%1$s–%2$s %3$s)</string>
     <string name="metric_below">Below your range (%1$s–%2$s %3$s)</string>
-    <string name="metric_range_label">Normal range</string>
-    <string name="metric_limit_label">Thai standard 37.5</string>
-    <string name="metric_hold_hint">Touch and hold the chart to see the value at any time.</string>
     <string name="metric_highest">Highest</string>
     <string name="metric_lowest">Lowest</string>
     <string name="metric_average">Average</string>
     <string name="metric_at">at %1$s</string>
     <string name="outside_temp">Outside %1$s °C</string>
+    <string name="nav_activity">Activity</string>
+    <string name="card_hourly">Temperature, last 24 hours</string>
+    <string name="card_attention">Needs attention</string>
+    <string name="card_insight">Last hour</string>
+    <string name="insight_up">The room warmed up by %1$s °C in the last hour.</string>
+    <string name="insight_down">The room cooled down by %1$s °C in the last hour.</string>
+    <string name="insight_steady">The room temperature has been steady for the last hour.</string>
+    <string name="in_room">In the room</string>
+    <string name="see_all_devices">All devices</string>
+    <string name="pm_source">Outdoors, from Open-Meteo</string>
+    <string name="now">Now</string>
+    <string name="today">Today</string>
 </resources>

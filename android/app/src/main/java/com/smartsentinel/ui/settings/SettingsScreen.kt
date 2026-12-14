@@ -73,7 +73,7 @@ fun SettingsScreen(vm: SentinelViewModel, nav: Nav) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item {
+            item(key = "section1") {
                 Column {
                     SectionHeader(stringResource(R.string.section_hub))
                     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -99,7 +99,7 @@ fun SettingsScreen(vm: SentinelViewModel, nav: Nav) {
                     )
                 }
             }
-            item {
+            item(key = "section2") {
                 Column {
                     SectionHeader(stringResource(R.string.section_notifications))
                     Column(Modifier.padding(horizontal = 16.dp)) {

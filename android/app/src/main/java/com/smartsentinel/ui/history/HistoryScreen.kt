@@ -1,6 +1,5 @@
 package com.smartsentinel.ui.history
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,28 +9,26 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Functions
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Park
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,9 +38,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartsentinel.R
@@ -51,18 +49,15 @@ import com.smartsentinel.data.HistoryResponse
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
-import com.smartsentinel.ui.components.containerTransform
-import com.smartsentinel.ui.home.pmLevel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Detail page for one metric, opened from its card on the dashboard (container transform).
- * Top to bottom, following the Material data-visualization guidance: the current value as the focal
- * point (emphasized type), a plain-language status with an icon (never colour alone), the time-range
- * data control, the legend above the chart (mobile), the chart, then the key points annotated in
- * words: highest and lowest with their times, and the average.
+ * Detail page for one reading, laid out like Pixel Weather's detail screen (Google, M3 Expressive):
+ * the value now as the one large focal point with its status in words, then a connected button group
+ * to switch the period (M3: connected groups replace segmented buttons), then the period itself
+ * (hours as a row of values, days as low–high ranges), then highest, lowest and average.
  */
 @Composable
 fun HistoryScreen(vm: SentinelViewModel, nav: Nav, metricKey: String) {
@@ -76,118 +71,91 @@ fun HistoryScreen(vm: SentinelViewModel, nav: Nav, metricKey: String) {
         loading = true
         val r = vm.history(if (week) 168 else 24)
         failed = r == null
-        if (r != null) data = r
+        data = r
         loading = false
     }
     val st = state
-    val main = data?.series(metric.col)
-    val outside = metric.outCol?.let { data?.series(it) }
-    val primary = MaterialTheme.colorScheme.primary
-    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
-    val mainLabel = stringResource(if (metric == Metric.PM) R.string.history_outside else R.string.history_desk)
-    val outLabel = stringResource(R.string.history_outside)
+    val range = st?.let { metric.normalRange(it) }
+    val main = remember(data, week) { data?.buckets(metric.col, daily = week) }
+    val outside = remember(data, week) { metric.outCol?.let { data?.buckets(it, daily = week) } }
+    val series = remember(data) { data?.series(metric.col) }
 
-    AppScaffold(title = stringResource(metric.title), onBack = nav::back, modifier = Modifier.containerTransform("metric-${metric.key}")) { padding ->
+    AppScaffold(title = stringResource(metric.title), onBack = nav::back) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (st != null) CurrentValue(metric, metric.current(st), metric.normalRange(st))
-
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(R.string.history_24h, R.string.history_7d).forEachIndexed { i, label ->
-                        SegmentedButton(
-                            selected = week == (i == 1),
-                            onClick = { week = i == 1 },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(stringResource(label)) }
+                val value = st?.let { metric.current(it) }
+                Column(Modifier.padding(top = 8.dp)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displayLargeEmphasized.tabular())
+                        Text(metric.unit, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
                     }
+                    if (value != null) StatusLine(metric, value, range, longStatus(metric, value, range))
                 }
 
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        when {
-                            main == null && loading -> Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { ContainedLoadingIndicator() }
-                            main == null || main.isEmpty -> Text(
-                                stringResource(if (failed) R.string.history_failed else R.string.history_empty),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            else -> {
-                                val lines = listOfNotNull(
-                                    ChartLine(main, primary, mainLabel, emphasized = true),
-                                    outside?.takeIf { !it.isEmpty }?.let { ChartLine(it, neutral, outLabel, emphasized = false) },
-                                )
-                                if (lines.size > 1) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                                        lines.forEach { LegendItem(it) }
-                                    }
-                                }
-                                MetricChart(
-                                    lines = lines,
-                                    metric = metric,
-                                    week = week,
-                                    normalRange = st?.let { metric.normalRange(it) },
-                                    rangeLabel = stringResource(R.string.metric_range_label),
-                                    limit = metric.limit,
-                                    limitLabel = stringResource(R.string.metric_limit_label),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(stringResource(R.string.metric_hold_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                PeriodButtons(week) { week = it }
+
+                when {
+                    loading && main == null -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                    main.isNullOrEmpty() -> Text(
+                        stringResource(if (failed) R.string.history_failed else R.string.history_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> {
+                        val inside = if (metric == Metric.PM) R.string.history_outside else R.string.history_desk
+                        PeriodCard(if (metric == Metric.PM) Icons.Filled.Park else Icons.Filled.Home, stringResource(inside)) {
+                            if (week) DailyRanges(metric, main) else HourlyRow(metric, main, range)
                         }
+                        if (!outside.isNullOrEmpty()) PeriodCard(Icons.Filled.Park, stringResource(R.string.history_outside)) {
+                            if (week) DailyRanges(metric, outside) else HourlyRow(metric, outside, null)
+                        }
+                        series?.takeIf { !it.isEmpty }?.let { Summary(metric, it, week) }
                     }
                 }
-
-                if (main != null && !main.isEmpty) Summary(metric, main, week)
             }
         }
     }
 }
 
-/** The value now in emphasized display type, with a status line that pairs an icon with words. */
+/** The status sentence with the user's own range, e.g. "Normal · alert below 18 or above 30 °C". */
 @Composable
-private fun CurrentValue(metric: Metric, value: Double?, range: ClosedFloatingPointRange<Double>?) {
-    Column(Modifier.padding(top = 8.dp)) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displayLargeEmphasized)
-            Text(metric.unit, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
-        }
-        if (value == null) return
-        val (ok, text) = when {
-            metric == Metric.PM -> (value <= 37.5) to stringResource(pmLevel(value))
-            range == null -> true to ""
-            value > range.endInclusive -> false to stringResource(R.string.metric_above, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
-            value < range.start -> false to stringResource(R.string.metric_below, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
-            else -> true to stringResource(R.string.metric_normal, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
-        }
-        if (text.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                contentDescription = null,
-                tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(text, style = MaterialTheme.typography.titleMedium)
+private fun longStatus(metric: Metric, v: Double, range: ClosedFloatingPointRange<Double>?): String {
+    if (metric == Metric.PM || range == null) return statusText(metric, v, range)
+    val a = metric.format(range.start); val b = metric.format(range.endInclusive)
+    return when (metric.level(v, range)) {
+        Level.HIGH -> stringResource(R.string.metric_above, a, b, metric.unit)
+        Level.LOW -> stringResource(R.string.metric_below, a, b, metric.unit)
+        Level.NORMAL -> stringResource(R.string.metric_normal, a, b, metric.unit)
+    }
+}
+
+/** 24 hours / 7 days as a connected button group of toggle buttons (single select). */
+@Composable
+private fun PeriodButtons(week: Boolean, onChange: (Boolean) -> Unit) {
+    val labels = listOf(R.string.history_24h, R.string.history_7d)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        labels.forEachIndexed { i, label ->
+            ToggleButton(
+                checked = week == (i == 1),
+                onCheckedChange = { onChange(i == 1) },
+                shapes = if (i == 0) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+            ) { Text(stringResource(label)) }
         }
     }
 }
 
-/** Legend entry: a short sample of the line (solid or dashed) and its name. */
 @Composable
-private fun LegendItem(l: ChartLine) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Canvas(Modifier.size(width = 20.dp, height = 12.dp)) {
-            drawLine(
-                l.color, start = Offset(0f, size.height / 2), end = Offset(size.width, size.height / 2),
-                strokeWidth = (if (l.emphasized) 3.dp else 2.dp).toPx(),
-                pathEffect = if (l.emphasized) null else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
-            )
+private fun PeriodCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, content: @Composable () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(vertical = 16.dp)) {
+            CardHeader(icon, title, Modifier.padding(horizontal = 16.dp))
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.padding(horizontal = 8.dp)) { content() }
         }
-        Spacer(Modifier.width(8.dp))
-        Text(l.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
