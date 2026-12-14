@@ -50,8 +50,6 @@ class HubRepository(
     private val scope: CoroutineScope,
     /** The real Google Home connection (Google Home APIs); demo mode swaps in sample devices. */
     val googleHome: GoogleHomeBridge,
-    /** Phonemes of device names for the hub's voice commands. */
-    private val g2p: EspG2p,
 ) {
     val settings: StateFlow<Settings> = store.settings.stateIn(scope, SharingStarted.Eagerly, Settings())
 
@@ -79,7 +77,7 @@ class HubRepository(
     private var routeAt = 0L
     private var lastEventId = -1L
     private var lastBoot: Long? = null
-    private var lastPushed: Pair<Pair<List<HomeDevice>, Map<String, String>>, Long>? = null
+    private var lastPushed: Pair<List<HomeDevice>, Long>? = null
     private var lastCmdSeq = -1L
     private var lastCmdBoot: Long? = null
 
@@ -152,7 +150,7 @@ class HubRepository(
             }
             // Follow-up work: a failure here means that step failed, not that the hub is gone.
             _state.value?.let { st ->
-                for (step in listOf<suspend () -> Unit>({ syncEvents(st, s) }, { runVoiceCommand(st) }, { pushHome(st) })) {
+                for (step in listOf<suspend () -> Unit>({ syncEvents(st, s) }, { runHubCommand(st) }, { pushHome(st) })) {
                     try { step() } catch (e: CancellationException) { throw e } catch (e: Exception) {
                         android.util.Log.w("Sentinel", "after state", e)
                     }
@@ -160,9 +158,7 @@ class HubRepository(
             }
             // Through the Worker each poll is a request on the free plan's daily quota: poll less often.
             val fg = foregroundWatchers.value > 0
-            // While the hub listens for a voice command, look often so a device command runs at once.
-            val voiceBusy = _state.value?.voice?.listening == true && route != Route.CLOUD
-            delay(if (voiceBusy) 300 else if (route == Route.CLOUD) (if (fg) 3000 else 15_000) else (if (fg) 2000 else 5000))
+            delay(if (route == Route.CLOUD) (if (fg) 3000 else 15_000) else (if (fg) 2000 else 5000))
         }
     }
 
@@ -215,30 +211,23 @@ class HubRepository(
         if (!first && s.alerts) fresh.filter { it.active && it.type in ALERT_TYPES }.forEach { notifier.notify(it) }
     }
 
-    // The hub shows these devices and listens for "turn on <name>": the name is the one given on the hub
-    // if there is one, else Google Home's; its phonemes come from EspG2p.
+    // The hub shows these devices on its Google Home page (with the names given on the hub, if any).
     private suspend fun pushHome(st: HubState) {
         val devices = home.value.devices.value
-        val aliases = st.ghome.associate { it.id to it.alias }
-        val phonemes = devices.take(8).mapNotNull { d ->
-            val spoken = aliases[d.id]?.takeIf { it.isNotEmpty() } ?: d.name
-            g2p.phonemes(spoken)?.let { d.id to it }
-        }.toMap()
-        val payload = devices to phonemes
+        val payload = devices
         val last = lastPushed
         val now = System.currentTimeMillis()
         // Google Home's list is empty for a moment while it reloads (after switching a device too):
         // never send that, or the hub's screen loses its devices.
         if (devices.isEmpty()) return
         // The hub forgets the list when it restarts (or a name changed there): send again if it differs.
-        val hubHas = st.ghome.map { it.id } == devices.take(8).map { it.id } && st.ghome.all { it.voice == (it.id in phonemes) }
+        val hubHas = st.ghome.map { it.id } == devices.take(8).map { it.id }
         if (last != null && last.first == payload && hubHas && now - last.second < 60_000) return
-        runCatching { api().pushGoogleHome(devices, phonemes) }.onSuccess { lastPushed = payload to now }
+        runCatching { api().pushGoogleHome(devices) }.onSuccess { lastPushed = payload to now }
     }
 
-    // A voice command the hub heard ("turn on the fan"): switch the device through Google Home, then tell
-    // the hub how it went so its screen shows a tick or a cross.
-    private fun runVoiceCommand(st: HubState) {
+    // A device switched on the hub's screen: switch it through Google Home, then tell the hub how it went.
+    private fun runHubCommand(st: HubState) {
         val c = st.cmd ?: return
         if (lastCmdBoot == st.boot && c.seq == lastCmdSeq) return
         lastCmdBoot = st.boot
@@ -292,60 +281,6 @@ class HubRepository(
     /** The Tap button's gestures; see SentinelApi.tap and hold. */
     suspend fun tap(taps: Int): String? = if (settings.value.demo) null else act { it.tap(taps); null }
     suspend fun hold(kind: String): String? = if (settings.value.demo) null else act { it.hold(kind); null }
-
-    suspend fun setVoice(fields: JsonObject): String? {
-        if (settings.value.demo) {
-            _state.update { st -> st?.copy(voice = demoVoice(st.voice, fields)) }
-            return null
-        }
-        if (base == null) return "offline"
-        return try {
-            val v = api().setVoice(fields)
-            _state.update { it?.copy(voice = v) }
-            null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpException) {
-            Regex("\"error\":\"([a-z_]+)\"").find(e.message ?: "")?.groupValues?.get(1) ?: "http_${e.code}"
-        } catch (e: Exception) {
-            e.message ?: "error"
-        }
-    }
-
-    private fun demoVoice(v: Voice, f: JsonObject): Voice {
-        fun int(k: String) = f[k]?.jsonPrimitive?.intOrNull
-        fun bool(k: String) = f[k]?.jsonPrimitive?.booleanOrNull
-        return v.copy(
-            on = bool("on") ?: v.on, word = int("word") ?: v.word, sens = int("sens") ?: v.sens,
-            match = bool("match") ?: v.match, strict = int("strict") ?: v.strict, boost = int("boost") ?: v.boost,
-            enrolling = bool("enroll") ?: v.enrolling, spot = int("spot") ?: v.spot,
-            samples = if (bool("clear") == true) 0 else v.samples,
-            spots = if (bool("clear") == true) List(8) { 0 } else v.spots,
-            model = if (bool("on") == true) "ready" else v.model,
-        )
-    }
-
-    /**
-     * The hub's voice status while something collects it (the voice screens), for the live microphone
-     * level: every 300 ms at home, every second through the cloud link.
-     */
-    fun voiceLive(): Flow<Voice> = link.flatMapLatest { l ->
-        if (settings.value.demo) return@flatMapLatest state.map { it?.voice ?: Voice() }
-        if (base == null) return@flatMapLatest emptyFlow()
-        flow {
-            while (true) {
-                try {
-                    val v = api().voice()
-                    _state.update { it?.copy(voice = v) }
-                    emit(v)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-                delay(if (route == Route.CLOUD) 1000 else 300)
-            }
-        }
-    }
 
     private fun demoWeather(w: Weather, f: JsonObject): Weather {
         val p = { k: String -> f[k]?.jsonPrimitive }

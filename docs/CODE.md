@@ -104,35 +104,14 @@
 - เมนู: `MENU[]` มี `ItemId` แยกจากลำดับ เลยเรียงใหม่ได้โดยไม่ต้องแก้ `menuGet/menuSet/menuSave` ค่าตัวเลขมี `presets` ตรงกับแอป `nextPreset()` หาค่าถัดไป (ค่าที่ไม่อยู่ในรายการข้ามไปตัวที่มากกว่าตัวแรก) กดค้างในหน้าปรับค่าคืนค่า `editBefore`
 - `drawSwitch()` วาดสวิตช์ 15×8 ด้วยสีวาดปัจจุบัน ใช้ได้ทั้งในแถวปกติและแถวที่กลับสี; `drawHint()` เขียนคำแนะนำท่าแตะด้านล่าง
 
-### เสียง — `voice.cpp` / `voice.h`
-แยกเป็นไฟล์ของตัวเอง (`.cpp` คอมไพล์แยก ไม่โดนตัวสร้าง prototype ของ Arduino) `.ino` ใช้แค่ฟังก์ชันใน `voice.h`
+### ควบคุม Google Home และเมนูพลังงานบนจอ
+- **โหมดควบคุม Google Home (`UI_GHOME`):** แตะ 2 ครั้งในหน้า Google Home (`PAGE_GHOME`) เรียก `ghomeOpen()`
+  - แตะ 1 ครั้ง `ghomeTap()` เลื่อนกรอบ (`ghSel`) แบบ `easeStandard` 300 ms รายการเลื่อนตามถ้ามีเกิน 4 ตัว (`ghScrollFor`)
+  - แตะ 2 ครั้ง `ghomeToggle()` ตั้งคำสั่งใน `cmd*` ให้แอปมารับจาก `/api/state` (`cmd`) แอปสั่งผ่าน Google Home แล้วตอบ `{done, ok}` ที่ `/api/ghome` ไม่ตอบใน 10 วิ ขึ้น "Phone didn't answer"
+  - กดค้าง = `ghomeClose()` ออกได้ทางเดียว; หลังสั่ง `lightQuietUntil` ทำให้ไฟในห้องที่เปลี่ยนไม่ถูกนับเป็นการแตะ
+- **เมนูพลังงาน (`UI_POWER`):** กดค้างนาน `powerHoldS` เปิดเมนู ปิด/รีสตาร์ท/Suspend/ยกเลิก กดค้าง `powerConfirmS` หรือยกมือเหนือ ToF ในระยะ `powerTofMm` เพื่อยืนยัน
+  - หลังเมนูปิด `holdNeedRelease` บังคับให้ยกนิ้วก่อน ถึงจะเปิดเมนูได้อีก
 
-- **ไมค์ + เซนเซอร์แสง:** ADC1 ใช้ continuous mode (DMA) กับ oneshot (`analogRead`) พร้อมกันไม่ได้ เลยตั้ง pattern 2 ช่อง (GPIO5 ไมค์, GPIO7 แสง) ที่ 32 kHz ได้ช่องละ 16 kHz
-  - `audioTask` (core 1, stack อยู่ใน PSRAM) แยกค่าตาม `type2.channel`
-  - ค่าแสงเฉลี่ยทุก 320 ตัวอย่าง (20 ms) แล้ว `voiceLight()` ส่งให้ `lightRead()` ใน `.ino` แทน `analogRead`
-  - เสียง: ลบ DC ด้วย high-pass หนึ่งขั้น คูณ 16 × boost เป็น int16 เก็บใน ring 2 วิ (PSRAM) แล้วป้อน WakeNet ทีละ 512 ตัวอย่าง
-  - ระดับเสียงคิดทุก 100 ms เป็น dBFS แล้วแปลงเป็น 0..100; "เสียงห้อง" คือค่าต่ำสุดในทุก 5 วิ
-- **โมเดลคำปลุก:** ใช้ WakeNet9 ของ Espressif (esp-sr 2.6.2 ที่อยู่ใน Arduino core)
-  - `loaderTask` ดาวน์โหลด 3 ไฟล์จาก GitHub ของ esp-sr (commit ตายตัว) แล้วเช็ก SHA-256 ทุกไฟล์กับค่าใน `MODEL_HASH`
-  - แพ็กแบบเดียวกับ `pack_model.py` แล้วเก็บใน FFat เป็น `/wnN.bin`
-  - `srmodel_load()` อ่านโมเดลจาก RAM ได้ เลยไม่ต้องมีพาร์ทิชัน "model" และยังอัปเดต OTA ได้เหมือนเดิม
-  - สลับโมเดลใน `audioTask` เท่านั้น (`takeModel()`) เพราะเป็น task เดียวที่เรียก WakeNet
-  - ความไวคือ `set_det_threshold` = ค่าจากโมเดล ±0.04
-- **Voice Match** (ESP-SR ไม่มี เลยเขียนเอง แบบผูกกับคำปลุกคำเดียว)
-  - `analyse()` ใช้เสียง 1.8 วิ ก่อนตอนตรวจเจอ เฟรม 25 ms ทุก 10 ms: FFT 512 (esp-dsp) → mel 26 ช่อง → MFCC 12 ค่า และ pitch จาก autocorrelation
-  - เฟรมที่มีเสียงพูดคือเฟรมที่ไม่เกิน 30 dB ใต้เฟรมดังสุด และสูงกว่าเสียงห้องอย่างน้อย 10 dB ถ้ามีไม่ถึง 20 เฟรมถือว่าสั้นหรือเบาไป
-  - embedding 50 ค่า: MFCC เฉลี่ยในช่วงต้น กลาง ท้ายของคำ (36), ส่วนเบี่ยงเบน (12), log ของ pitch กลาง และช่วง pitch (2)
-  - เทียบ: หารแต่ละค่าด้วยส่วนเบี่ยงเบนในตัวอย่างของเจ้าของ แล้วเอาระยะเฉลี่ยถึง 5 ตัวอย่างที่ใกล้สุด
-  - เกณฑ์ผ่าน (`retrain()`): ให้ตัวอย่างแต่ละตัวเทียบกับตัวอื่น (leave-one-out) เอาเปอร์เซ็นไทล์ที่ 95 แล้วคูณ 1.45/1.2/1.0 ตามความเข้มงวด
-  - ความตรงกันในแอป = 100 × (1.5 − คะแนน/เกณฑ์) ได้ 50 = พอดีเกณฑ์
-  - ตัวอย่างเก็บใน `/vsamp.bin`: หัว 4 ไบต์ แล้วต่อกันตัวละ 1 + 200 ไบต์ (จุดในห้อง + float 50 ค่า) สูงสุด 300 ตัว
-  - การเขียนไฟล์ทำใน `voiceTick()` จาก loop เพราะ task ที่ stack อยู่ใน PSRAM ห้ามเขียนแฟลช
-- **จอ:** `.ino` อ่าน `voicePoll()` ใน loop
-  - `VU_HEARD`: `drawVoiceHeard()` วาดวงแหวน 3 วงเริ่มห่างกัน 140 ms ขยายด้วย `easeStandard` แล้วผลขยายจาก 0 ใน 250 ms
-  - `VU_ENROLL`: `drawVoiceEnroll()`
-  - ตอนจออยู่ใน AOD จะปิด `aodActive` ก่อนเรียก `wakeScreen()` เพื่อไม่ให้เล่นอนิเมชัน morph ทับ และ `canMorph()` ไม่ทำงานระหว่างหน้าเสียง
-- **API:** `GET/POST /api/voice` (`fillVoice()` ใช้ทั้งที่นี่และใน `/api/state`) และ `GET /api/voice/rec` (WAV สำหรับเช็กไมค์ HTTP ในบ้านเท่านั้น)
-- **หน่วยความจำ:** buffer ทั้งหมดและ stack ของ `audioTask` อยู่ใน PSRAM เพราะ RAM ในชิปเหลือน้อย (Matter + TLS) DMA ของ ADC ต้องอยู่ใน RAM ในชิป 6 KB
 
 ### Google Home แบบคลาวด์ (`cloudTask`, core 0) และ `cloud/src/index.js`
 - `cloudTask` ใช้ `esp_transport_ssl` + `esp_transport_ws` ของ ESP-IDF เปิด wss ไปที่ `SENTINEL_CLOUD_HOST/hub` พร้อม `Authorization: Bearer SENTINEL_CLOUD_KEY` ตรวจใบรับรองด้วย certificate bundle
@@ -282,10 +261,5 @@
   - ขั้นสูง: `advanced` เก็บใน `rememberSaveable` กางในหน้าเดิม
   - `HubScreenSettings.kt` เหลือแค่ตัวช่วยที่ใช้ร่วมกัน: `HubItem`, `HubToggle` (icon เป็น null ได้, ปิดได้ด้วย `enabled`), `HoursDialog`, `CalibrationSheet`
   - สวิตช์ "หน้าจอ" แค่บอกว่าจอติดอยู่ไหม (`d.on`) แถวตั้งค่าไม่ผูกกับมันแล้ว ตั้งค่าได้แม้จอดับ มีแค่แถวของเซนเซอร์ระยะที่ปิดเมื่อไม่มีเซนเซอร์ (`d.tof`)
-- **`settings/VoiceScreen.kt`**: หน้า "เสียง" (`VoiceRoute`) และหน้าเก็บตัวอย่าง (`VoiceEnrollRoute`)
-  - ใช้ชิ้นส่วนเดียวกับหน้าจอ (`PreviewCard` + `HubPanel` จอสด, `MainSwitch`, `ChoiceDialog`, `HubItem`/`HubToggle`, `Footer`)
-  - `vm.voiceLive()` → `HubRepository.voiceLive()` poll `GET /api/voice` ทุก 300 ms ในบ้าน (1 วิ ผ่านคลาวด์) ขณะที่หน้าจอเก็บ flow อยู่ แล้วอัปเดต `state.voice` ด้วย
-  - แถบระดับไมค์ / ความคืบหน้าดาวน์โหลด / วงตัวอย่าง ใช้ `LinearProgressIndicator`, `LinearWavyProgressIndicator`, `CircularWavyProgressIndicator` ขยับด้วย `ProgressIndicatorDefaults.ProgressAnimationSpec` ของ M3
-  - หน้าเก็บตัวอย่าง: `DisposableEffect` ส่ง `enroll:true` ตอนเปิดและ `enroll:false` ตอนออก, เปลี่ยนจุดส่ง `spot`, ถ้าฮับหยุดเอง (ครบ 5 นาทีไม่มีตัวอย่าง) แอปสั่งเริ่มใหม่ จุด 8 จุดอยู่ใน `SPOTS` เป้าจุดละ ⌈300/8⌉ = 38
 - **`Labels.kt`**: แปลง event type เป็นข้อความไทย/อังกฤษ
 - ข้อความทั้งหมดอยู่ใน `res/values/strings.xml` (EN) และ `res/values-th/strings.xml` (TH)

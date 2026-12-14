@@ -2,7 +2,6 @@ package com.smartsentinel
 
 import android.app.Application
 import com.smartsentinel.data.HubDiscovery
-import com.smartsentinel.data.EspG2p
 import com.smartsentinel.data.HubRepository
 import com.smartsentinel.data.SettingsStore
 import com.smartsentinel.ghome.SdkHomeBridge
@@ -21,6 +20,6 @@ class SentinelApp : Application() {
         super.onCreate()
         val notifier = AlertNotifier(this).also { it.createChannels() }
         settings = SettingsStore(this)
-        repository = HubRepository(settings, HubDiscovery(this), notifier, scope, SdkHomeBridge(this, scope), EspG2p(this))
+        repository = HubRepository(settings, HubDiscovery(this), notifier, scope, SdkHomeBridge(this, scope))
     }
 }

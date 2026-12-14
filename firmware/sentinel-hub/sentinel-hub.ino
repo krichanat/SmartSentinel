@@ -36,11 +36,6 @@
 #include <esp_sleep.h>
 #include <driver/rtc_io.h>
 
-// The microphone (MAX4466 on PIN_MIC). 0 = not fitted: no audio sampling, no wake word or command models
-// (nothing downloaded or loaded), and the light sensor is read with analogRead(). Set to 1 when a working
-// mic is connected; the voice code and its settings are all still here.
-#define SENTINEL_VOICE 0
-
 // ArduinoJson takes its memory from PSRAM: with malloc() every small block would land in internal RAM,
 // which Wi-Fi, TLS and Matter need (a state reply alone is several KB).
 struct PsramJsonAllocator : ArduinoJson::Allocator {
@@ -64,7 +59,6 @@ static PsramJsonAllocator psJson;
 #include <mbedtls/platform.h>
 #include <mbedtls/base64.h>
 #include "secrets.h"
-#include "voice.h"
 #ifndef SENTINEL_CLOUD_HOST
 #define SENTINEL_CLOUD_HOST ""  // Google Home cloud link (cloud/ Worker); empty = off
 #define SENTINEL_CLOUD_KEY ""
@@ -86,7 +80,6 @@ static int8_t morphDir = 0;  // -1 main -> AOD, +1 AOD -> main
 #define PIN_DHT 4
 #define PIN_BOOT 0  // BOOT button, read after start-up only
 #define PIN_LIGHT 7   // light sensor OUT/AO (ADC1_CH6, same header as the other sensors)
-#define PIN_MIC 5     // MAX4466 OUT (ADC1_CH4); VCC on 3V3, not 5 V
 #define PIN_TOF_XSHUT 15  // optional
 #ifndef PIN_RGB_LED
 #define PIN_RGB_LED 48
@@ -159,9 +152,8 @@ static uint32_t nextEventId = 1;
 struct GHomeDevice {
   char id[96];
   char name[48];   // as in Google Home (may be Thai, which the OLED font does not have)
-  char alias[24];  // the name given on the hub (Latin letters), shown and spoken instead
+  char alias[24];  // the name given on the hub (Latin letters), shown instead
   char kind[12];
-  char ph[48];     // phonemes of the spoken name, worked out by the app (see voice.cpp, flite_g2p)
   bool on;
   bool online;
 };
@@ -427,25 +419,16 @@ static int wakeLogN = 0;
 
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
 
-// Voice on the screen: the wake word animation, or voice match samples being collected.
-enum VoiceUi : uint8_t { VU_NONE, VU_HEARD, VU_ENROLL, VU_LISTEN, VU_CMD };
-static uint8_t voiceUi = VU_NONE;
-static VoiceEvent voiceResult = VE_NONE, voiceFlash = VE_NONE;
-static uint32_t voiceUiAt = 0, voiceFlashAt = 0;
-static bool voiceWasOff = false;  // the screen was off or on the AOD when the wake word came
-static const uint16_t VOICE_RINGS_MS = 700, VOICE_RESULT_MS = 1100;
-// Voice commands: what the screen shows while one runs. Device commands go to the app (it switches the
-// device through Google Home and reports back); screen commands run here.
+// Switching a Google Home device from the hub's screen: the app picks the command up from /api/state
+// (it switches the device through Google Home) and reports back with {done}.
 enum CmdStatus : uint8_t { CS_PENDING, CS_DONE, CS_FAILED };
-static char cmdLine1[24] = "", cmdLine2[24] = "";
+static char cmdLine1[24] = "";
 static uint8_t cmdStatus = CS_DONE;
 static uint32_t cmdDoneAt = 0;
-static bool listenPending = false;  // MultiNet is listening; its screen comes after the wake animation
 static uint32_t cmdSeq = 0, cmdAt = 0;
 static char cmdDevId[96] = "";
 static bool cmdDevOn = false, cmdWaiting = false;  // a device command the app has not reported on yet
 static const uint32_t CMD_TIMEOUT_MS = 10000;
-enum : int16_t { CMD_SCREEN_ON = 1, CMD_SCREEN_OFF = 2, CMD_NEXT_PAGE = 3, CMD_DEVICE = 100 };  // device i: 100 + 2i on, +1 off
 
 static bool latinName(const char *s) {
   if (!*s) return false;
@@ -472,42 +455,8 @@ static const char *ghLabel(int i, char *buf, size_t n) {
   return buf;
 }
 
-// The commands MultiNet listens for. Phonemes use esp-sr's alphabet (see voice.cpp): "turn on" is TkN nN.
-static void buildCommands() {
-  static char *text = nullptr, *ph = nullptr;
-  static const int N = 3 + GH_MAX * 4, L = 48;
-  if (!text) { text = (char *)ps_calloc(N, L); ph = (char *)ps_calloc(N, L); }
-  if (!text || !ph) return;
-  const char *tp[N], *pp[N];
-  int16_t ids[N];
-  int n = 0;
-  auto add = [&](int16_t id, const char *t1, const char *t2, const char *p1, const char *p2) {
-    snprintf(text + n * L, L, "%s%s%s", t1, t2[0] ? " " : "", t2);
-    snprintf(ph + n * L, L, "%s%s%s", p1, p2[0] ? " " : "", p2);
-    for (char *c = text + n * L; *c; c++) *c = tolower(*c);
-    tp[n] = text + n * L; pp[n] = ph + n * L; ids[n] = id; n++;
-  };
-  add(CMD_SCREEN_ON, "turn on the screen", "", "TkN nN jc SKRmN", "");
-  add(CMD_SCREEN_OFF, "turn off the screen", "", "TkN eF jc SKRmN", "");
-  add(CMD_NEXT_PAGE, "next page", "", "NfKST Pdq", "");
-  for (int i = 0; i < ghomeCount; i++) {
-    const GHomeDevice &d = ghome[i];
-    if (!d.ph[0]) continue;  // no spoken name (the app could not find its words)
-    const char *spoken = d.alias[0] ? d.alias : d.name;
-    add(CMD_DEVICE + i * 2, "turn on", spoken, "TkN nN", d.ph);
-    add(CMD_DEVICE + i * 2 + 1, "turn off", spoken, "TkN eF", d.ph);
-    add(CMD_DEVICE + i * 2, "switch on", spoken, "SWgp nN", d.ph);
-    add(CMD_DEVICE + i * 2 + 1, "switch off", spoken, "SWgp eF", d.ph);
-  }
-  voiceSetCommands(tp, pp, ids, n);
-}
-
-// The light sensor shares ADC1 with the microphone stream; -1 = no reading yet.
-static int lightRead() {
-  int v = voiceLight();
-  if (v == -1) return analogRead(PIN_LIGHT);
-  return v < 0 ? -1 : v;
-}
+// The light sensor; -1 = no reading yet.
+static int lightRead() { return analogRead(PIN_LIGHT); }
 
 // ----- mirror of the panel for the app -----
 // Every frame sent to the OLED is also copied here, with the panel's contrast and power, so the app can
@@ -1114,7 +1063,7 @@ static void powerRun(int a) {
 // ---- Google Home control -----------------------------------------------------------------------------
 // Two taps on the Google Home page: the same list with a frame on one device. One tap moves the frame
 // (sliding, the list scrolls when it has more than four), two taps switch the framed device, holding goes
-// back to the page. Switching goes through the phone app like a voice command (state "cmd", the app
+// back to the page. Switching goes through the phone app (state "cmd", the app
 // answers {done}); meanwhile a dot circles where the switch is, and the title says what happened.
 #define GH_MOVE_MS 300
 #define GH_OPEN_MS 250
@@ -1164,10 +1113,8 @@ static void ghomeTap() {
 static void ghomeToggle() {
   ghInputAt = millis();
   if (ghSel >= ghomeCount || cmdWaiting || !ghome[ghSel].online) return;
-  char lb[24];
   bool on = !ghome[ghSel].on;
   strlcpy(cmdLine1, on ? "Turning on" : "Turning off", sizeof(cmdLine1));
-  snprintf(cmdLine2, sizeof(cmdLine2), "%.21s", ghLabel(ghSel, lb, sizeof(lb)));
   strlcpy(cmdDevId, ghome[ghSel].id, sizeof(cmdDevId));
   cmdDevOn = on;
   cmdSeq++;
@@ -1923,7 +1870,7 @@ static void morphFrame(float t) {
 }
 
 static bool canMorph() {
-  return oledOk && uiMode == UI_PAGES && page == 0 && !pairingActive() && staConfigured && voiceUi == VU_NONE &&
+  return oledOk && uiMode == UI_PAGES && page == 0 && !pairingActive() && staConfigured &&
          !(activeAlerts && (millis() / 1000) % 10 < 3);
 }
 
@@ -2098,154 +2045,6 @@ static void matterLeaveAll() {
   Serial.printf("[matter] left %d fabric(s)\n", n);
 }
 
-// ---------- voice screens ----------
-static void drawMic(int cx, int cy) {  // 13 x 16 microphone centred on (cx, cy)
-  oled.drawRBox(cx - 3, cy - 8, 7, 11, 3);
-  oled.drawCircle(cx, cy - 2, 6, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
-  oled.drawVLine(cx, cy + 4, 3);
-  oled.drawHLine(cx - 3, cy + 7, 7);
-}
-
-static void drawCentered(const char *t, int y) { oled.drawUTF8((128 - oled.getUTF8Width(t)) / 2, y, t); }
-
-static void drawThick(int x0, int y0, int x1, int y1) {
-  oled.drawLine(x0, y0, x1, y1);
-  oled.drawLine(x0, y0 + 1, x1, y1 + 1);
-}
-
-// Wake word heard: rings go out from the microphone, then the voice match result (a tick or a cross)
-// grows in its place. With voice match off there is no result: the rings, then the main page.
-static void drawVoiceHeard() {
-  uint32_t t = millis() - voiceUiAt;
-  const int cx = 64, cy = 28;
-  char word[24];
-  snprintf(word, sizeof(word), "\"%s\"", VOICE_WORDS[voiceConfig().word].label);
-  oled.setFont(u8g2_font_6x12_tr);
-  if (t < VOICE_RINGS_MS || voiceResult == VE_WAKE) {
-    drawMic(cx, cy);
-    for (int i = 0; i < 3; i++) {
-      float p = ramp(t, i * 140.0f, i * 140.0f + 420.0f);
-      if (p <= 0 || p >= 1) continue;
-      oled.drawCircle(cx, cy, 10 + lroundf(easeStandard(p) * 20));
-    }
-    drawCentered(word, 62);
-    return;
-  }
-  float g = easeStandard(ramp(t, VOICE_RINGS_MS, VOICE_RINGS_MS + 250.0f));
-  int r = max(1L, lroundf(12 * g));
-  bool ok = voiceResult == VE_OWNER;
-  if (ok) {
-    oled.drawDisc(cx, cy, r);
-    if (g > 0.6f) {
-      oled.setDrawColor(0);
-      drawThick(cx - 6, cy, cx - 2, cy + 4);
-      drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
-      oled.setDrawColor(1);
-    }
-  } else {
-    oled.drawCircle(cx, cy, r);
-    if (g > 0.6f) { drawThick(cx - 5, cy - 5, cx + 5, cy + 5); drawThick(cx + 5, cy - 5, cx - 5, cy + 5); }
-  }
-  drawCentered(ok ? "Voice matched" : "Not your voice", 62);
-}
-
-// Listening for a command after the wake word: the microphone with a ring that follows the voice.
-static void drawVoiceListen() {
-  const int cx = 64, cy = 28;
-  drawMic(cx, cy);
-  oled.drawCircle(cx, cy, 10 + voiceLevel() * 10 / 100);
-  oled.setFont(u8g2_font_6x12_tr);
-  drawCentered("Listening", 62);
-}
-
-// A voice command: a dot circles while the app switches the device, then a tick (done) or a cross grows
-// in its place, the same as the voice match result.
-static void drawVoiceCommand() {
-  const int cx = 64, cy = 22;
-  uint32_t now = millis();
-  if (cmdStatus == CS_PENDING) {
-    oled.drawCircle(cx, cy, 10);
-    float a = (now - voiceUiAt) % 1000 / 1000.0f * 2 * PI;
-    oled.drawDisc(cx + lroundf(10 * sinf(a)), cy - lroundf(10 * cosf(a)), 2);
-  } else {
-    float g = easeStandard(ramp(now - cmdDoneAt, 0, 250.0f));
-    int r = max(1L, lroundf(12 * g));
-    if (cmdStatus == CS_DONE) {
-      oled.drawDisc(cx, cy, r);
-      if (g > 0.6f) {
-        oled.setDrawColor(0);
-        drawThick(cx - 6, cy, cx - 2, cy + 4);
-        drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
-        oled.setDrawColor(1);
-      }
-    } else {
-      oled.drawCircle(cx, cy, r);
-      if (g > 0.6f) { drawThick(cx - 5, cy - 5, cx + 5, cy + 5); drawThick(cx + 5, cy - 5, cx - 5, cy + 5); }
-    }
-  }
-  oled.setFont(u8g2_font_6x12_tr);
-  drawCentered(cmdLine1, 50);
-  drawCentered(cmdLine2, 62);
-}
-
-// Carries out a recognised command (loop task, under the guard).
-static void runCommand(int id) {
-  uint32_t now = millis();
-  cmdLine2[0] = 0;
-  cmdStatus = CS_DONE;
-  cmdDoneAt = now;
-  if (id == CMD_SCREEN_ON) { strlcpy(cmdLine1, "Screen on", sizeof(cmdLine1)); wakeScreen(); }
-  else if (id == CMD_SCREEN_OFF) { strlcpy(cmdLine1, "Screen off", sizeof(cmdLine1)); }
-  else if (id == CMD_NEXT_PAGE) { strlcpy(cmdLine1, "Next page", sizeof(cmdLine1)); }
-  else if (id >= CMD_DEVICE && (id - CMD_DEVICE) / 2 < ghomeCount) {
-    int i = (id - CMD_DEVICE) / 2;
-    bool on = (id - CMD_DEVICE) % 2 == 0;
-    char lb[24];
-    strlcpy(cmdLine1, on ? "Turning on" : "Turning off", sizeof(cmdLine1));
-    snprintf(cmdLine2, sizeof(cmdLine2), "%.21s", ghLabel(i, lb, sizeof(lb)));
-    strlcpy(cmdDevId, ghome[i].id, sizeof(cmdDevId));
-    cmdDevOn = on;
-    cmdSeq++;
-    cmdAt = now;
-    cmdWaiting = true;  // the app picks it up from /api/state and reports with {done}
-    cmdStatus = CS_PENDING;
-  } else { strlcpy(cmdLine1, "Didn't catch that", sizeof(cmdLine1)); cmdStatus = CS_FAILED; }
-}
-
-// Voice match samples: how many so far, the phrase to say, and the microphone level live.
-static void drawVoiceEnroll() {
-  drawHeader("Voice Match");
-  char s[32];
-  int n = voiceSamples();
-  oled.setFont(u8g2_font_logisoso22_tn);
-  snprintf(s, sizeof(s), "%d", n);
-  oled.drawStr(0, 41, s);
-  int w = oled.getStrWidth(s);
-  oled.setFont(u8g2_font_6x12_tr);
-  snprintf(s, sizeof(s), "/%d", VOICE_MAX_SAMPLES);
-  oled.drawStr(w + 2, 41, s);
-  // Microphone with a ring that follows the level; a sample just kept fills it for a moment.
-  const int cx = 108, cy = 28;
-  uint32_t ft = millis() - voiceFlashAt;
-  bool flash = voiceFlash != VE_NONE && ft < 900;
-  if (flash && voiceFlash == VE_SAMPLE) {
-    float p = easeStandard(ramp(ft, 0, 250));
-    oled.drawDisc(cx, cy, max(1L, lroundf(13 * p)));
-    oled.setDrawColor(0);
-    drawThick(cx - 6, cy, cx - 2, cy + 4);
-    drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
-    oled.setDrawColor(1);
-  } else {
-    drawMic(cx, cy);
-    oled.drawCircle(cx, cy, 10 + voiceLevel() * 8 / 100);
-  }
-  oled.drawFrame(0, 46, 90, 5);
-  oled.drawBox(1, 47, voiceLevel() * 88 / 100, 3);
-  oled.setFont(u8g2_font_6x12_tr);
-  if (flash) oled.drawStr(0, 63, voiceFlash == VE_SAMPLE ? (n >= VOICE_MAX_SAMPLES ? "All 300 kept" : "Got it") : "Again, a bit louder");
-  else { snprintf(s, sizeof(s), "Say \"%s\"", VOICE_WORDS[voiceConfig().word].label); oled.drawStr(0, 63, s); }
-}
-
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
@@ -2257,15 +2056,6 @@ static void drawOled() {
   }
   if (uiMode != UI_PAGES && !pairingActive() && staConfigured) { drawMenu(); return; }
   oled.clearBuffer();
-  if (voiceUi != VU_NONE && !pairingActive() && staConfigured) {
-    if (voiceUi == VU_ENROLL) drawVoiceEnroll();
-    else if (voiceUi == VU_LISTEN) drawVoiceListen();
-    else if (voiceUi == VU_CMD) drawVoiceCommand();
-    else drawVoiceHeard();
-    memcpy(lastFrame, oled.getBufferPtr(), sizeof(lastFrame));
-    oledShow();
-    return;
-  }
   if (pairingActive()) {
     drawHeader("Pair phone");
     oled.setFont(u8g2_font_logisoso22_tn);
@@ -2482,13 +2272,12 @@ static void fillState(JsonDocument &d) {
   if (activeAlerts & A_CAMERA) al.add("camera_offline");
   JsonObject t = d["thresholds"].to<JsonObject>();
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
-  fillVoice(d["voice"].to<JsonObject>());
   JsonArray gh = d["ghome"].to<JsonArray>();
   for (int i = 0; i < ghomeCount; i++) {
     JsonObject o = gh.add<JsonObject>();
-    o["id"] = ghome[i].id; o["alias"] = ghome[i].alias; o["voice"] = ghome[i].ph[0] != 0;
+    o["id"] = ghome[i].id; o["alias"] = ghome[i].alias;
   }
-  if (cmdWaiting) {  // a voice command for the app to run
+  if (cmdWaiting) {  // a device switch for the app to run
     JsonObject c = d["cmd"].to<JsonObject>();
     c["seq"] = cmdSeq; c["id"] = cmdDevId; c["on"] = cmdDevOn;
   }
@@ -2553,9 +2342,6 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["heap"] = ESP.getFreeHeap();
   d["cloud"] = !SENTINEL_CLOUD_HOST[0] ? "off" : cloudUp ? "up" : "down";
   d["matter"] = matterUp ? (Matter.isDeviceCommissioned() ? "home" : "ready") : crashRun >= 3 ? "safe_mode" : "off";
-  char adc[200];
-  voiceDiag(adc, sizeof(adc));
-  d["adc"] = adc;
   return sendJson(req, d);
 }
 
@@ -2580,88 +2366,6 @@ static esp_err_t pairHandler(httpd_req_t *req) {
   d["tls"] = SENTINEL_TLS_SHA256;
   addEvent("paired", true, 0);
   return sendJson(req, d);
-}
-
-// Voice settings and status, also part of /api/state as "voice".
-static void fillVoice(JsonObject v) {
-  v["present"] = (bool)SENTINEL_VOICE;  // false: no mic fitted, the app hides the voice settings
-  if (!SENTINEL_VOICE) return;
-  VoiceCfg c = voiceConfig();
-  VoiceStatus st;
-  voiceStatus(st);
-  v["cmd"] = c.cmd; v["commands"] = st.commands; v["listening"] = st.listening;
-  {
-    char *list = (char *)ps_malloc(2048);
-    if (list) {
-      voiceCommandList(list, 2048);
-      JsonArray ph = v["phrases"].to<JsonArray>();
-      char *save = nullptr;  // strtok_r: several HTTP tasks can be here at once
-      for (char *line = strtok_r(list, "\n", &save); line; line = strtok_r(nullptr, "\n", &save)) ph.add(line);
-      free(list);
-    }
-  }
-  v["on"] = c.on; v["word"] = c.word; v["sens"] = c.sens; v["match"] = c.match; v["strict"] = c.strict; v["boost"] = c.boost;
-  JsonArray w = v["words"].to<JsonArray>();
-  for (int i = 0; i < VOICE_WORD_N; i++) w.add(VOICE_WORDS[i].label);
-  v["model"] = st.model; v["progress"] = st.progress; v["mic"] = st.adc; v["rate"] = st.rate;
-  v["samples"] = st.samples; v["max"] = VOICE_MAX_SAMPLES; v["min"] = VOICE_MIN_SAMPLES;
-  v["enrolling"] = st.enrolling; v["spot"] = st.spot;
-  JsonArray sp = v["spots"].to<JsonArray>();
-  for (int i = 0; i < VOICE_SPOTS; i++) sp.add(st.spotCount[i]);
-  v["level"] = voiceLevel(); v["noise"] = st.noise;
-  v["raw"] = st.rawMean; v["rawMin"] = st.rawMin; v["rawMax"] = st.rawMax; v["lightRate"] = st.lightRate;
-  if (st.lastResult != VE_NONE) {
-    v["lastAt"] = st.lastAt;
-    v["last"] = st.lastResult == VE_OWNER ? "owner" : st.lastResult == VE_STRANGER ? "stranger" : "wake";
-    v["confidence"] = st.lastConfidence;
-  }
-}
-
-// GET /api/voice: the "voice" part of the state alone (the app polls it for the live microphone level).
-// POST /api/voice: {on, word, sens, match, strict, boost} settings, {enroll: bool, spot: 0..7} collecting
-// voice match samples, {clear: true} forgets them.
-static esp_err_t voiceHandler(httpd_req_t *req) {
-  if (!authorized(req)) return ESP_OK;
-  if (req->method == HTTP_POST) {
-    JsonDocument in(&psJson);
-    if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
-    VoiceCfg c = voiceConfig();
-    if (!in["on"].isNull()) c.on = in["on"].as<bool>();
-    if (!in["word"].isNull()) c.word = constrain(in["word"].as<int>(), 0, VOICE_WORD_N - 1);
-    if (!in["sens"].isNull()) c.sens = constrain(in["sens"].as<int>(), 0, 2);
-    if (!in["match"].isNull()) c.match = in["match"].as<bool>();
-    if (!in["cmd"].isNull()) c.cmd = in["cmd"].as<bool>();
-    if (!in["strict"].isNull()) c.strict = constrain(in["strict"].as<int>(), 0, 2);
-    if (!in["boost"].isNull()) { int b = in["boost"].as<int>(); if (b == 1 || b == 2 || b == 4 || b == 8) c.boost = b; }
-    voiceConfigure(c);
-    if (in["clear"] == true) voiceClear();
-    if (!in["enroll"].isNull()) voiceEnroll(in["enroll"].as<bool>(), in["spot"] | 0);
-    else if (!in["spot"].isNull() && voiceEnrolling()) voiceEnroll(true, in["spot"].as<int>());
-  }
-  JsonDocument d(&psJson);
-  fillVoice(d.to<JsonObject>());
-  return sendJson(req, d);
-}
-
-// GET /api/voice/rec?ms=2000: the newest microphone audio as a 16 kHz mono WAV (up to 2 s), to check the mic.
-static esp_err_t voiceRecHandler(httpd_req_t *req) {
-  if (!authorized(req)) return ESP_OK;
-  char q[32] = "", v[8] = "";
-  int ms = 2000;
-  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "ms", v, sizeof(v)) == ESP_OK) ms = constrain(atoi(v), 100, 2000);
-  size_t n = 16 * ms;
-  uint8_t *b = (uint8_t *)ps_malloc(44 + n * 2);
-  if (!b) return sendError(req, "503 Service Unavailable", "no_memory");
-  n = voiceRecord((int16_t *)(b + 44), n);
-  uint32_t data = n * 2, riff = 36 + data, rate = 16000, byteRate = 32000, fmtLen = 16;
-  uint16_t pcm = 1, ch = 1, align = 2, bits = 16;
-  memcpy(b, "RIFF", 4); memcpy(b + 4, &riff, 4); memcpy(b + 8, "WAVEfmt ", 8); memcpy(b + 16, &fmtLen, 4);
-  memcpy(b + 20, &pcm, 2); memcpy(b + 22, &ch, 2); memcpy(b + 24, &rate, 4); memcpy(b + 28, &byteRate, 4);
-  memcpy(b + 32, &align, 2); memcpy(b + 34, &bits, 2); memcpy(b + 36, "data", 4); memcpy(b + 40, &data, 4);
-  httpd_resp_set_type(req, "audio/wav");
-  esp_err_t r = httpd_resp_send(req, (const char *)b, 44 + data);
-  free(b);
-  return r;
 }
 
 static esp_err_t stateHandler(httpd_req_t *req) {
@@ -2752,7 +2456,6 @@ static esp_err_t ghomeHandler(httpd_req_t *req) {
       strlcpy(x.id, o["id"] | "", sizeof(x.id));
       strlcpy(x.name, o["name"] | "?", sizeof(x.name));
       strlcpy(x.kind, o["kind"] | "", sizeof(x.kind));
-      strlcpy(x.ph, o["ph"] | "", sizeof(x.ph));
       x.on = o["on"] | false;
       x.online = o["online"] | true;
       char key[12];
@@ -2761,7 +2464,6 @@ static esp_err_t ghomeHandler(httpd_req_t *req) {
       if (x.id[0] && aliasPrefs.isKey(key)) aliasPrefs.getString(key, x.alias, sizeof(x.alias));
     }
     ghomeAt = millis();
-    buildCommands();
   }
   // {alias: {id, name}}: the name the hub shows and listens for; an empty name goes back to Google Home's.
   if (in["alias"].is<JsonObject>()) {
@@ -2769,16 +2471,15 @@ static esp_err_t ghomeHandler(httpd_req_t *req) {
     char name[24] = "";
     int k = 0;
     for (const char *c = in["alias"]["name"] | ""; *c && k < (int)sizeof(name) - 1; c++)
-      if (*c >= 32 && *c <= 126) name[k++] = *c;  // Latin letters only: the OLED font and MultiNet need them
+      if (*c >= 32 && *c <= 126) name[k++] = *c;  // Latin letters only: the OLED font has no others
     name[k] = 0;
     while (k && name[k - 1] == ' ') name[--k] = 0;
     char key[12];
     aliasKey(id, key);
     if (name[0]) aliasPrefs.putString(key, name); else aliasPrefs.remove(key);
-    for (int i = 0; i < ghomeCount; i++) if (!strcmp(ghome[i].id, id)) { strlcpy(ghome[i].alias, name, sizeof(ghome[i].alias)); ghome[i].ph[0] = 0; }
-    buildCommands();  // the app sends the new name's phonemes with its next device list
+    for (int i = 0; i < ghomeCount; i++) if (!strcmp(ghome[i].id, id)) strlcpy(ghome[i].alias, name, sizeof(ghome[i].alias));
   }
-  // {done: seq, ok}: the app ran a voice command on a Google Home device.
+  // {done: seq, ok}: the app switched a Google Home device for the hub's screen.
   if (!in["done"].isNull() && cmdWaiting && in["done"].as<uint32_t>() == cmdSeq) {
     cmdWaiting = false;
     bool ok = in["ok"] | false;
@@ -2939,7 +2640,7 @@ static esp_err_t oledStreamHandler(httpd_req_t *req) {
   }
   httpd_req_t *copy = nullptr;
   if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
-      // Stack in PSRAM: internal RAM is short since the voice code, and this task only copies memory and
+      // Stack in PSRAM: internal RAM is short, and this task only copies memory and
       // writes to the socket (no flash access, which a PSRAM stack would not allow).
       xTaskCreatePinnedToCoreWithCaps(oledStreamTask, "oled_out", 4096, copy, 4, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
     Guard g;
@@ -3200,9 +2901,6 @@ static void startHttp() {
     {.uri = "/api/history", .method = HTTP_GET, .handler = historyHandler},
     {.uri = "/api/oled", .method = HTTP_GET, .handler = oledHandler},
     {.uri = "/api/oled/stream", .method = HTTP_GET, .handler = oledStreamHandler},
-    {.uri = "/api/voice", .method = HTTP_GET, .handler = voiceHandler},
-    {.uri = "/api/voice", .method = HTTP_POST, .handler = voiceHandler},
-    {.uri = "/api/voice/rec", .method = HTTP_GET, .handler = voiceRecHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
@@ -3513,7 +3211,7 @@ static void historyTask(void *) {
   Serial.printf("[hist] FAT %s\n", fs ? "ok" : "failed");
   hist = (HistPoint *)ps_malloc(sizeof(HistPoint) * HIST_N);
   if (!hist) vTaskDelete(nullptr);
-  if (fs) { histLoad(); if (SENTINEL_VOICE) voiceFsReady(); }
+  if (fs) histLoad();
   uint32_t lastSave = millis();
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -3718,8 +3416,8 @@ static const char *cloudRun(JsonVariantConst cmd) {
 // handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
 // anyway), the Wi-Fi setup pages or the camera and OLED streams.
 static bool relayAllowed(const char *m, const char *p) {
-  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled", "/api/voice"};
-  static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display", "/api/voice"};
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled"};
+  static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
   size_t n = strcspn(p, "?");
   auto in = [&](const char *const *list, size_t count) {
     for (size_t i = 0; i < count; i++) if (strlen(list[i]) == n && !strncmp(p, list[i], n)) return true;
@@ -3894,7 +3592,7 @@ static void cloudTask(void *) {
 // mbedTLS puts its 16 KB record buffers in internal RAM by default. Big blocks go to PSRAM instead,
 // so the cloud link, HTTPS server and weather fetches leave internal RAM for Wi-Fi and Matter.
 static void *tlsCalloc(size_t n, size_t size) {
-  void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM);  // every size: internal RAM is short since the voice code
+  void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM);  // every size: internal RAM is short
   if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_DEFAULT);
   return p;
@@ -3929,7 +3627,7 @@ static void camWatchTask(void *) {
 
 void setup() {
   // Blocks of 1 KB and up come from PSRAM (the core's default is 4 KB): internal RAM is what Wi-Fi, TLS
-  // handshakes and Matter run out of first, and the voice code took a large part of it. Drivers that
+  // handshakes and Matter run out of first, Drivers that
   // need internal or DMA memory ask for it explicitly, so they are not affected.
   heap_caps_malloc_extmem_enable(1024);
   Serial.begin(115200);
@@ -3942,9 +3640,6 @@ void setup() {
   prefs.begin("sentinel");
   ghome = (GHomeDevice *)ps_calloc(GH_MAX, sizeof(GHomeDevice));
   aliasPrefs.begin("alias");
-#if SENTINEL_VOICE
-  voiceBegin(PIN_MIC, PIN_LIGHT);  // ADC1 stream: before anything reads the light sensor
-#endif
   strlcpy(staSsid, prefs.getString("ssid", "").c_str(), sizeof(staSsid));
   strlcpy(staPass, prefs.getString("pass", "").c_str(), sizeof(staPass));
   staConfigured = staSsid[0] != 0;
@@ -4053,7 +3748,6 @@ void setup() {
   MDNS.addServiceTxt("sentinel", "tcp", "fw", FW_VERSION);
   startHttp();
   matterStart();
-  voiceBootDone();
   if (tokens[0].length() == 0) startPairing();  // never paired: show a code straight away
 }
 
@@ -4161,62 +3855,13 @@ void loop() {
     }
   }
 
-  // Voice: the wake word wakes the screen with its animation; collecting voice match samples keeps the
-  // sample screen up (and the screen on) until the app stops it or 5 minutes pass without a sample.
   {
     Guard g;
-    bool ready = uiMode == UI_PAGES && !pairingActive() && staConfigured;
-    bool enr = voiceEnrolling();
-    if (enr && voiceUi != VU_ENROLL && ready) { voiceUi = VU_ENROLL; voiceFlash = VE_NONE; wakeSrc = "voice"; if (aodActive && !screenOn) aodActive = false; wakeScreen(); }
-    if (!enr && voiceUi == VU_ENROLL) { voiceUi = VU_NONE; uiDirty = true; }
-    if (voiceUi == VU_ENROLL) screenWakeAt = now;
-#if SENTINEL_VOICE
-    voiceTick();
-    VoiceEvent ev = voicePoll();
-#else
-    VoiceEvent ev = VE_NONE;
-#endif
-    if (ev == VE_SAMPLE || ev == VE_RETRY) { voiceFlash = ev; voiceFlashAt = now; uiDirty = true; }
-    else if (ev == VE_LISTEN) listenPending = true;
-    else if ((ev == VE_COMMAND || ev == VE_NOCMD) && voiceUi != VU_ENROLL) {
-      listenPending = false;
-      int id = ev == VE_COMMAND ? voiceCommand() : -1;
-      runCommand(id);
-      voiceUi = VU_CMD;
-      voiceUiAt = now;
-      wakeSrc = "voice";
-      if (aodActive && !screenOn) aodActive = false;
-      wakeScreen();
-      if (id == CMD_NEXT_PAGE) nextPage();
-    }
-    else if ((ev == VE_WAKE || ev == VE_OWNER || ev == VE_STRANGER) && voiceUi != VU_ENROLL && ready) {
-      listenPending = false;
-      voiceWasOff = screenAsleep() || aodActive;
-      voiceUi = VU_HEARD;
-      voiceResult = ev;
-      voiceUiAt = now;
-      wakeSrc = "voice";
-      if (aodActive && !screenOn) aodActive = false;  // no AOD morph: the voice screen comes first
-      wakeScreen();
-    }
-    if (voiceUi == VU_HEARD && now - voiceUiAt > (voiceResult == VE_WAKE ? VOICE_RINGS_MS : VOICE_RINGS_MS + VOICE_RESULT_MS)) {
-      voiceUi = listenPending ? VU_LISTEN : VU_NONE;
-      voiceUiAt = now;
-      uiDirty = true;
-      if (voiceResult == VE_STRANGER && voiceWasOff) sleepScreen();
-    }
-    if (voiceUi == VU_LISTEN && !listenPending) { voiceUi = VU_NONE; uiDirty = true; }
-    if (voiceUi == VU_LISTEN || voiceUi == VU_CMD) screenWakeAt = now;
-    if (cmdWaiting && now - cmdAt > CMD_TIMEOUT_MS) {  // the app never picked it up
+    if (cmdWaiting && now - cmdAt > CMD_TIMEOUT_MS) {  // the app never picked up a device switch
       cmdWaiting = false;
       cmdStatus = CS_FAILED;
       strlcpy(cmdLine1, "Phone didn't answer", sizeof(cmdLine1));
       cmdDoneAt = now;
-    }
-    if (voiceUi == VU_CMD && cmdStatus != CS_PENDING && now - cmdDoneAt > VOICE_RESULT_MS + 300) {
-      voiceUi = VU_NONE;
-      uiDirty = true;
-      if (!strcmp(cmdLine1, "Screen off")) sleepScreen();
     }
   }
 
@@ -4305,7 +3950,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE || uiMode == UI_POWER || uiMode == UI_GHOME ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() || sliding || uiMode == UI_POWER || uiMode == UI_GHOME ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();

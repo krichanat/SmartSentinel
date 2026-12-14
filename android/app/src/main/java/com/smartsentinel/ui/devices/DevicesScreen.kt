@@ -107,7 +107,7 @@ fun DevicesScreen(vm: SentinelViewModel, nav: Nav) {
                         }
                         // Short names for the hub's small screen; kept on the hub only, Google Home keeps its own.
                         if (homeDevices.isNotEmpty() && state != null) Column(Modifier.padding(horizontal = 16.dp)) {
-                            com.smartsentinel.ui.ghome.HubNames(homeDevices.take(8), state?.ghome.orEmpty(), state?.voice?.present != false, vm::setHomeAlias)
+                            com.smartsentinel.ui.ghome.HubNames(homeDevices.take(8), state?.ghome.orEmpty(), vm::setHomeAlias)
                         }
                     } else {
                         Card(

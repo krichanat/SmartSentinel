@@ -135,32 +135,28 @@ class SentinelApi(
     suspend fun setDisplay(fields: JsonObject): HubState =
         json.decodeFromString(call("/api/display", fields.toString()))
 
-    suspend fun voice(): Voice = json.decodeFromString(call("/api/voice"))
-
-    suspend fun setVoice(fields: JsonObject): Voice = json.decodeFromString(call("/api/voice", fields.toString()))
-
     suspend fun cameraControl(query: String): JsonObject =
         json.decodeFromString(call("/api/camera/control?$query", timeoutMs = 6000))
 
-    /** The devices for the hub's screen and voice commands; [phonemes] by device id (see EspG2p). */
-    suspend fun pushGoogleHome(devices: List<HomeDevice>, phonemes: Map<String, String>) {
+    /** The devices for the hub's screen. */
+    suspend fun pushGoogleHome(devices: List<HomeDevice>) {
         val items = buildJsonArray {
             devices.take(8).forEach { d ->
                 addJsonObject {
                     put("id", d.id); put("name", d.name); put("kind", d.kind.name.lowercase())
-                    put("on", d.on == true); put("online", d.online); put("ph", phonemes[d.id] ?: "")
+                    put("on", d.on == true); put("online", d.online)
                 }
             }
         }
         call("/api/ghome", buildJsonObject { put("devices", items) }.toString())
     }
 
-    /** The name the hub shows and listens for; "" goes back to the Google Home name. */
+    /** The name the hub shows; "" goes back to the Google Home name. */
     suspend fun setHomeAlias(id: String, name: String) {
         call("/api/ghome", buildJsonObject { putJsonObject("alias") { put("id", id); put("name", name) } }.toString())
     }
 
-    /** Reports a voice command the app ran. */
+    /** Reports a device switch the app ran for the hub's screen. */
     suspend fun commandDone(seq: Long, ok: Boolean) {
         call("/api/ghome", buildJsonObject { put("done", seq); put("ok", ok) }.toString())
     }

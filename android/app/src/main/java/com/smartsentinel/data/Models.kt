@@ -4,54 +4,6 @@ import androidx.compose.runtime.Immutable
 
 import kotlinx.serialization.Serializable
 
-/**
- * Voice on the hub (GET/POST /api/voice, also /api/state "voice"). [word] indexes [words];
- * [sens] 0 fewer false wakes, 1 normal, 2 hears more; [strict] 0 relaxed, 1 normal, 2 strict; [boost] x1..x8.
- * [model] is "off", "loading", "downloading" ([progress] %), "ready" or "error". [spots] counts the samples
- * from each place in the room. [level] and [noise] are 0..100. [last] is "owner", "stranger" or "wake".
- */
-@Serializable
-@Immutable
-data class Voice(
-    /** False when the hub has no microphone fitted: the app then hides everything about voice. */
-    val present: Boolean = true,
-    val on: Boolean = false,
-    val word: Int = 0,
-    val words: List<String> = listOf("Hi ESP"),
-    val sens: Int = 1,
-    val match: Boolean = false,
-    val strict: Int = 1,
-    val boost: Int = 1,
-    val model: String = "off",
-    val progress: Int = 0,
-    val mic: Boolean = false,
-    val rate: Int = 0,
-    val samples: Int = 0,
-    val max: Int = 300,
-    val min: Int = 10,
-    val enrolling: Boolean = false,
-    val spot: Int = 0,
-    val spots: List<Int> = List(8) { 0 },
-    val level: Int = 0,
-    val noise: Int = 0,
-    /** Microphone ADC readings (0..4095) over the last 100 ms, and readings per second, for checking the wiring. */
-    val raw: Int = 0,
-    val rawMin: Int = 0,
-    val rawMax: Int = 0,
-    val lightRate: Int = 0,
-    val lastAt: Long = 0,
-    val last: String? = null,
-    val confidence: Int = 0,
-    /** Voice commands after the wake word (MultiNet7, English), whether that model is loaded, whether it is listening now. */
-    val cmd: Boolean = false,
-    val commands: Boolean = false,
-    val listening: Boolean = false,
-    /** The command phrases the hub listens for. */
-    val phrases: List<String> = emptyList(),
-) {
-    val wordLabel: String get() = words.getOrElse(word) { "" }
-}
-
 /** JSON the hub returns from /api/state (see firmware/sentinel-hub, fillState()). */
 @Serializable
 @Immutable
@@ -69,7 +21,6 @@ data class HubState(
     /** Changes every time the hub starts; event ids restart from 1 then. */
     val boot: Long = 0,
     val display: Display = Display(),
-    val voice: Voice = Voice(),
     val weather: Weather = Weather(),
     /** Outdoor PM2.5 at the weather place (Open-Meteo air quality); null until the first reading. */
     val air: Air? = null,
@@ -81,16 +32,16 @@ data class HubState(
     val cloudHost: String = "",
     /** The Google Home devices the hub knows, with the names given on the hub. */
     val ghome: List<HubHomeName> = emptyList(),
-    /** A voice command for the app to run on a Google Home device, while the hub waits for it. */
+    /** A device switch from the hub's screen for the app to run through Google Home, while the hub waits. */
     val cmd: HubCommand? = null,
 )
 
-/** A Google Home device as the hub has it: [alias] is the name given on the hub ("" = none), [voice] whether it has voice commands. */
+/** A Google Home device as the hub has it: [alias] is the name given on the hub ("" = none). */
 @Serializable
 @Immutable
-data class HubHomeName(val id: String = "", val alias: String = "", val voice: Boolean = false)
+data class HubHomeName(val id: String = "", val alias: String = "")
 
-/** "Turn [on] device [id]", heard by the hub; the app reports back with the same [seq]. */
+/** "Turn [on] device [id]", chosen on the hub's screen; the app reports back with the same [seq]. */
 @Serializable
 @Immutable
 data class HubCommand(val seq: Long = 0, val id: String = "", val on: Boolean = false)

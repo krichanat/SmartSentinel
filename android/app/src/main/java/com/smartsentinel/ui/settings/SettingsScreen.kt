@@ -80,18 +80,16 @@ fun SettingsScreen(vm: SentinelViewModel, nav: Nav) {
                     SectionHeader(stringResource(R.string.section_hub))
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         val st = state
-                        val mic = st?.voice?.present != false  // no mic on the hub: no Voice row
-                        val rows = if (s.paired || s.demo) (if (mic) 5 else 4) else 1
-                        val after = if (mic) 1 else 0
+                        val rows = if (s.paired || s.demo) 5 else 1
                         Row(0, rows, Icons.Filled.QrCode, stringResource(if (s.paired) R.string.pair_again else R.string.pair_hub), stringResource(R.string.pair_hint)) { nav.pair() }
                         if (s.paired || s.demo) {
                             Row(1, rows, Icons.Filled.Tv, stringResource(R.string.section_screen),
                                 hubDisplaySummary(st?.display ?: com.smartsentinel.data.Display())) { nav.hubDisplay() }
-                            if (mic) Row(2, rows, Icons.Filled.Mic, stringResource(R.string.voice),
-                                voiceSummary(st?.voice ?: com.smartsentinel.data.Voice())) { nav.voice() }
-                            Row(2 + after, rows, Icons.Filled.Memory, stringResource(R.string.hub_info),
+                            Row(2, rows, Icons.Filled.Home, stringResource(R.string.card_google_home),
+                                stringResource(R.string.gh_settings_desc)) { nav.googleHome() }
+                            Row(3, rows, Icons.Filled.Memory, stringResource(R.string.hub_info),
                                 if (st == null) "—" else stringResource(R.string.hub_info_line, st.fw, st.wifi.ip.ifEmpty { "—" }, st.wifi.ap)) {}
-                            Row(3 + after, rows, Icons.Filled.LinkOff, stringResource(R.string.forget_hub), stringResource(R.string.forget_hub_desc)) { confirmForget = true }
+                            Row(4, rows, Icons.Filled.LinkOff, stringResource(R.string.forget_hub), stringResource(R.string.forget_hub_desc)) { confirmForget = true }
                         }
                     }
                     SectionHeader(stringResource(R.string.section_connection))

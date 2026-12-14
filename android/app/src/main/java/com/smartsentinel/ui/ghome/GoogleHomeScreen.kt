@@ -127,7 +127,7 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
                     )
                     if (homeDevices.isEmpty()) Text(stringResource(R.string.gh_no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else HomeDevicesList(homeDevices) { id, on -> vm.setHomeDevice(id, on) }
-                    if (homeDevices.isNotEmpty() && state != null) HubNames(homeDevices.take(8), state?.ghome.orEmpty(), state?.voice?.present != false, vm::setHomeAlias)
+                    if (homeDevices.isNotEmpty() && state != null) HubNames(homeDevices.take(8), state?.ghome.orEmpty(), vm::setHomeAlias)
                 } else {
                     Text(stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyLarge)
                 }
@@ -228,11 +228,11 @@ fun GoogleHomeConnect(status: GoogleHomeBridge.Status, onConnect: () -> Unit, mo
 }
 
 /**
- * Names on the hub: the hub's screen has no Thai letters and its voice commands are English, so each
+ * Names on the hub: the hub's screen has no Thai letters, so each
  * device can get a name for the hub only (Google Home keeps its own). A row opens a dialog to change it.
  */
 @Composable
-internal fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Boolean, onSave: (String, String) -> Unit) {
+internal fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, onSave: (String, String) -> Unit) {
     var editing by remember { mutableStateOf<HomeDevice?>(null) }
     val byId = hub.associateBy { it.id }
     Text(stringResource(R.string.gh_names_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
@@ -244,14 +244,7 @@ internal fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Bo
             val shown = alias.ifEmpty { d.name }
             val supporting = buildString {
                 if (alias.isNotEmpty()) append(stringResource(R.string.gh_names_in_home, d.name)).append('\n')
-                append(
-                    when {
-                        h == null -> stringResource(R.string.gh_names_sending)
-                        !mic -> stringResource(R.string.gh_names_on_screen)
-                        h.voice -> stringResource(R.string.gh_names_say, shown.lowercase())
-                        else -> stringResource(R.string.gh_names_no_voice)
-                    },
-                )
+                append(stringResource(if (h == null) R.string.gh_names_sending else R.string.gh_names_on_screen))
             }
             SegmentedListItem(
                 onClick = { editing = d },
