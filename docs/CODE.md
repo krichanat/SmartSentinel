@@ -80,6 +80,20 @@
   - หน้า alert แบบกะพริบ ตอนมี alert
 - ไฟ RGB บนบอร์ดกะพริบแดงตอนมี alert (ถ้าผู้ใช้ไม่ได้เปิดไฟเองอยู่)
 
+### อากาศนอกบ้าน, ประวัติ, กันจอเบิร์น
+- `weatherTask` ดึงพยากรณ์แล้วดึง PM2.5/AQI จาก Open-Meteo Air Quality ตามพิกัดเดียวกัน (`aqPm25`, `aqAqi`)
+- `historyTask` (core 0): ทุกช่อง 5 นาทีเก็บ `HistPoint` (เวลา, อุณหภูมิ, ความชื้น, PM2.5, อุณหภูมิ/ความชื้นนอกบ้าน) ลงวงแหวน 2016 จุดใน PSRAM แล้วเซฟ `/history.bin` บน FFat ทุก 30 นาที (เขียน `.tmp` แล้ว rename กันไฟล์พัง)
+- `GET /api/history?hours=1..168` ส่ง JSON แบบ chunked: `{"interval":300,"points":[[t,temp,hum,pm,outT,outH],...]}`
+- `burnInShift()`: เลื่อนบัฟเฟอร์ U8g2 ตามวง 8 ตำแหน่ง ±1 พิกเซลทุก 2 นาที โดยดูกรอบของพิกเซลที่ติดก่อน เลยเลื่อนได้เฉพาะด้านที่มีที่ว่าง
+
+### Matter (Google Home)
+- `matterStart()`: สร้างรหัสตั้งค่า (passcode + discriminator) แบบสุ่มเก็บใน NVS แล้วเปิด endpoint 4 ตัว: `MatterTemperatureSensor`, `MatterHumiditySensor`, `MatterOnOffPlugin` (จอ), `MatterColorLight` (ไฟ RGB)
+- callback ของ Matter แค่ตั้ง flag (`mtScreenReq`, `mtLedReq`) แล้ว `matterLoop()` ใน loop หลักทำงานจริงภายใต้ล็อก เลยไม่มีการแย่งล็อกข้ามเธรด
+- `matterLoop()` ทุก 1 วิ: ส่งอุณหภูมิ/ความชื้นที่เปลี่ยนเกิน 0.05°/0.5% ให้ Matter, ซิงก์สถานะจอและไฟ, คงชื่อ `sentinel.local` ไว้ด้วย `mdns_delegate_hostname_add` (Matter เปลี่ยนชื่อ host เป็น MAC)
+- `matterLeaveAll()`: ลบทุก fabric จาก `FabricTable` ไม่ใช้ `Matter.decommission()` เพราะมันล้างพาร์ทิชัน NVS ทั้งก้อน (Wi-Fi และการตั้งค่าจะหายด้วย) พอไม่มี fabric แล้วตัวหลักจะรีสตาร์ตเพื่อเปิดหน้าต่างรับการเพิ่มใหม่
+- `crash_run` ใน NVS นับรีเซ็ตจากแครช ถ้าครบ 3 ข้าม Matter (safe mode) และล้างค่าเมื่อทำงานได้ 2 นาที
+- `drawMatterCode()`: วาด QR ด้วย `esp_qrcode_generate` บนสี่เหลี่ยมสว่าง (สแกนเนอร์ต้องการโมดูลดำบนพื้นขาว) พร้อมรหัส 11 หลัก
+
 ### เครือข่าย
 - `WIFI_AP_STA`: เปิด AP ของตัวเอง (192.168.4.1) และต่อ Wi-Fi บ้านไปพร้อมกัน
 - mDNS ชื่อ `sentinel.local` และประกาศ service `_sentinel._tcp` ให้แอปค้นหาเจอเอง
@@ -128,6 +142,11 @@
   - `pushHome()` ส่งสถานะ Google Home ไปให้จอ OLED (ส่งเฉพาะตอนมีการเปลี่ยนแปลง หรือทุก 60 วิ)
   - คำสั่ง (`setOutput`, `setThresholds`, `cameraControl`) คืนค่า `null` ถ้าสำเร็จ ถ้าไม่สำเร็จจะคืน error key ไปแสดงใน snackbar
   - โหมดตัวอย่าง (demo) สร้างข้อมูลปลอมให้ลองแอปได้โดยไม่ต้องมีบอร์ด
+
+### หน้าใหม่
+- `history/HistoryScreen.kt`: กราฟ Vico (`compose-m3`) 3 การ์ด เลือก 24 ชม./7 วันด้วย `SingleChoiceSegmentedButtonRow` แกน X เป็นเลขช่อง 5 นาที, แกน Y ใช้ `CartesianLayerRangeProvider.auto()` เส้นจะไม่แบนเพราะเริ่มที่ 0
+- `ghome/GoogleHomeScreen.kt`: ปุ่มเพิ่มเรียก `Matter.getCommissioningClient(context).commissionDevice()` พร้อม `setOnboardingPayload` (จาก QR ที่ตัวหลักส่งมา) แล้วเปิดหน้าของ Play services ด้วย `StartIntentSenderForResult`, ปุ่มรีเซ็ตมี `AlertDialog` ยืนยัน
+- `settings/WeatherSettings.kt`: "ใช้ตำแหน่งของโทรศัพท์" ใช้ `LocationManager.getCurrentLocation` (ตำแหน่งคร่าวๆ) แล้วตั้งชื่อด้วย `Geocoder` แบบ listener (API 33)
 
 ### Google Home (`ghome/GoogleHomeBridge.kt`)
 - อินเทอร์เฟซ `status` / `devices` / `setOn`

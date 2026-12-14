@@ -1296,8 +1296,8 @@ static void drawMatterCode() {
     drawHeader("Google Home");
     oled.drawStr(0, 30, "Connected");
     oled.setFont(u8g2_font_5x8_tr);
-    oled.drawStr(0, 44, "Remove it in the Google");
-    oled.drawStr(0, 54, "Home app to set up again");
+    oled.drawStr(0, 44, "To set up again: remove it");
+    oled.drawStr(0, 54, "in Google Home or the app");
     oled.sendBuffer();
     return;
   }
@@ -1342,6 +1342,22 @@ static void matterShowCode() {
   if (!cwm.IsCommissioningWindowOpen())
     cwm.OpenBasicCommissioningWindow(chip::System::Clock::Seconds32(15 * 60), chip::CommissioningWindowAdvertisement::kAllSupported);
   chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+}
+
+// Leaves every Matter home (fabric) but keeps Wi-Fi and settings; matterLoop then restarts the hub.
+// Matter.decommission() is not used because it erases the whole NVS partition.
+static volatile bool mtResetReq = false;
+static void matterLeaveAll() {
+  if (!matterUp) return;
+  chip::DeviceLayer::PlatformMgr().LockChipStack();
+  auto &table = chip::Server::GetInstance().GetFabricTable();
+  chip::FabricIndex idx[CHIP_CONFIG_MAX_FABRICS];
+  int n = 0;
+  for (const auto &fi : table)
+    if (n < CHIP_CONFIG_MAX_FABRICS) idx[n++] = fi.GetFabricIndex();
+  for (int i = 0; i < n; i++) table.Delete(idx[i]);
+  chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+  Serial.printf("[matter] left %d fabric(s)\n", n);
 }
 
 static void drawOled() {
@@ -1885,6 +1901,7 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 //   calAdd 1..255 (point at the current light level), calDelete index, calClear: true,
 //   aodFrom/aodTo (minutes of the day, equal = all day), aodSeconds (AOD off after, 0 = stays),
 //   tap (light-sensor gestures), aod (always-on display), aodItems (1 time, 2 temp, 4 humidity, 8 alerts, 16 status)
+//   pixelShift (burn-in guard), matterCode: true (QR on the screen), matterReset: true (leave Google Home)
 static esp_err_t displayHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
   JsonDocument in;
@@ -1904,6 +1921,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     if (!in["wakeToMain"].isNull()) { wakeToMain = in["wakeToMain"].as<bool>(); prefs.putBool("wake_main", wakeToMain); }
     if (!in["pixelShift"].isNull()) { pixelShift = in["pixelShift"].as<bool>(); prefs.putBool("shift", pixelShift); }
     if (in["matterCode"] == true) { wakeSrc = "app"; wakeScreen(); matterShowCode(); }
+    if (in["matterReset"] == true) mtResetReq = true;  // done in matterLoop, outside this lock
     if (!in["seconds"].isNull()) { setSeconds(in["seconds"].as<bool>()); prefs.putBool("secs", showSeconds); }
     if (!in["weather"].isNull()) { wxOn = in["weather"].as<bool>(); prefs.putBool("wx_on", wxOn); wxRefresh = true; }
     if (!in["wxAuto"].isNull()) { wxAuto = in["wxAuto"].as<bool>(); prefs.putBool("wx_auto", wxAuto); wxRefresh = true; }
@@ -2418,6 +2436,7 @@ static void matterLoop() {
   static float sentT = NAN, sentH = NAN;
   if (!isnan(t) && !(fabsf(t - sentT) < 0.05f)) { mtTemp.setTemperature(t); sentT = t; }
   if (!isnan(h) && !(fabsf(h - sentH) < 0.5f)) { mtHum.setHumidity(h); sentH = h; }
+  if (mtResetReq) { mtResetReq = false; matterLeaveAll(); }
   // Removed from the last home: restart so the commissioning window opens again.
   static bool was = Matter.isDeviceCommissioned();
   bool now = Matter.isDeviceCommissioned();

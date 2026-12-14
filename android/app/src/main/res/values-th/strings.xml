@@ -275,7 +275,7 @@
     <string name="pm_level_5">มีผลกระทบต่อสุขภาพ</string>
     <string name="pixel_shift">กันจอเบิร์น</string>
     <string name="pixel_shift_desc">เลื่อนภาพทีละ 1 พิกเซลทุก 2 นาที</string>
-    <string name="gh_matter_connected">เพิ่มลง Google Home แล้ว</string>
+    <string name="gh_matter_connected">เชื่อมกับบ้าน Matter แล้ว</string>
     <string name="gh_matter_ready">ยังไม่ได้เพิ่ม</string>
     <string name="gh_matter_off">Matter ยังไม่ทำงานบนตัวหลัก</string>
     <string name="gh_add">เพิ่มลง Google Home</string>
@@ -284,8 +284,13 @@
     <string name="gh_copy">คัดลอก</string>
     <string name="gh_copied">คัดลอกรหัสแล้ว</string>
     <string name="gh_what">Google Home จะเห็นอุปกรณ์ 4 ตัว: อุณหภูมิที่โต๊ะ ความชื้นที่โต๊ะ จอของตัวหลัก (เปิด/ปิด) และไฟ RGB ของตัวหลัก</string>
-    <string name="gh_need_hub">ถ้าจะสั่งจากนอกบ้าน สั่งด้วยเสียง หรือใช้ในกิจวัตร ต้องมีฮับ Google Home ต่อ Wi-Fi เดียวกัน (ลำโพงหรือจอ Nest หรือ Google TV)</string>
+    <string name="gh_need_hub">Google Home ต้องมีฮับ Google Home ต่อ Wi-Fi เดียวกันถึงจะใช้อุปกรณ์ Matter ได้ (ลำโพงหรือจอ Nest, Google TV หรือ Nest Wifi Pro) ฮับยังทำให้สั่งจากนอกบ้านและสั่งด้วยเสียงได้ด้วย</string>
     <string name="gh_remove">ถ้าจะลบ ให้เปิดอุปกรณ์ตัวไหนก็ได้ของตัวหลักในแอป Google Home แล้วเลือกนำอุปกรณ์ออก ตัวหลักจะรีสตาร์ตและเพิ่มใหม่ได้</string>
     <string name="gh_failed">เปิด Google Home ไม่ได้: %1$s</string>
     <string name="gh_status_line">Matter · %1$s</string>
+    <string name="gh_not_listed">ไม่เห็นในแอป Google Home ใช่ไหม Google Home จะเก็บอุปกรณ์ Matter ไว้ก็ต่อเมื่อบ้านมีฮับ Google Home ให้รีเซ็ตการเชื่อมต่อ แล้วเพิ่มใหม่ตอนมีฮับต่อ Wi-Fi นี้แล้ว</string>
+    <string name="gh_reset">รีเซ็ตการเชื่อม Google Home</string>
+    <string name="gh_reset_title">รีเซ็ตการเชื่อม Google Home ไหม</string>
+    <string name="gh_reset_body">ตัวหลักจะออกจากบ้าน Matter ทุกบ้านแล้วรีสตาร์ต Wi-Fi และการตั้งค่ายังอยู่ ถ้าในแอป Google Home ยังมีอุปกรณ์นี้อยู่ ให้นำออกที่นั่นด้วย</string>
+    <string name="gh_reset_confirm">รีเซ็ต</string>
 </resources>

@@ -143,12 +143,14 @@ The app tries these in order: home address → `sentinel.local` → the hub's Wi
 
 ## Google Home
 
-The app talks to Google Home through the **Google Home APIs for Android** and mirrors the devices to the hub screen. The code has a `GoogleHomeBridge` interface and a demo implementation. A real bridge needs the SDK, which Google only provides after registration:
+The hub is a **Matter** device over Wi-Fi with four endpoints: temperature sensor, humidity sensor, on/off plug (the screen) and colour light (the RGB LED).
 
-1. Register at <https://developers.home.google.com/apis/android>.
-2. Create an Android OAuth client for `com.smartsentinel` with your signing SHA-1, and add your account as a test user.
-3. Put the SDK `.aar` in `android/app/libs/`.
-4. Implement `GoogleHomeBridge` and use your implementation in `HubRepository`.
+- The setup code is random per hub and kept in NVS. The app shows it, the hub menu shows a QR code, and the app's **Add to Google Home** button starts Google Play services' Matter commissioning (`play-services-home`).
+- The firmware uses the test vendor ID `0xFFF1` / product ID `0x8000`. Register these in the [Google Home Developer Console](https://console.home.google.com) (Matter integration) with the same Google account the Google Home app uses.
+- Google Home needs a **Google Home hub** (Nest speaker or display, Google TV, Nest Wifi Pro) on the same network to keep Matter devices.
+- `POST /api/display {"matterReset":true}` leaves every Matter fabric and restarts; Wi-Fi and settings stay.
+
+The older `GoogleHomeBridge` (Google Home APIs, mirrors other Google Home devices to the hub screen) still needs that SDK, which Google only provides after registration at <https://developers.home.google.com/apis/android>.
 
 ## License
 

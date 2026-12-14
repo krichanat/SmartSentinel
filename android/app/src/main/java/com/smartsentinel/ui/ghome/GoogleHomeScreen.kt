@@ -21,7 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,6 +73,18 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            icon = { Icon(Icons.Filled.LinkOff, contentDescription = null) },
+            title = { Text(stringResource(R.string.gh_reset_title)) },
+            text = { Text(stringResource(R.string.gh_reset_body)) },
+            confirmButton = { TextButton(onClick = { confirmReset = false; vm.display("matterReset" to true) }) { Text(stringResource(R.string.gh_reset_confirm)) } },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(stringResource(android.R.string.cancel)) } },
+        )
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
 
     fun add() {
@@ -105,6 +119,14 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
                     }
                 }
                 Text(stringResource(R.string.gh_what), style = MaterialTheme.typography.bodyLarge)
+                if (m.running && m.commissioned) {
+                    Text(stringResource(R.string.gh_not_listed), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.LinkOff, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.gh_reset))
+                    }
+                }
                 if (m.running && !m.commissioned) {
                     Button(onClick = ::add, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.Home, contentDescription = null)

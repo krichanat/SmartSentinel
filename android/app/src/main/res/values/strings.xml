@@ -276,7 +276,7 @@
     <string name="pm_level_5">Affects health</string>
     <string name="pixel_shift">Burn-in protection</string>
     <string name="pixel_shift_desc">Moves the picture by one pixel every 2 minutes</string>
-    <string name="gh_matter_connected">Added to Google Home</string>
+    <string name="gh_matter_connected">Linked to a Matter home</string>
     <string name="gh_matter_ready">Not added yet</string>
     <string name="gh_matter_off">Matter isn’t running on the hub</string>
     <string name="gh_add">Add to Google Home</string>
@@ -285,8 +285,13 @@
     <string name="gh_copy">Copy</string>
     <string name="gh_copied">Code copied</string>
     <string name="gh_what">Google Home will see 4 devices: desk temperature, desk humidity, the hub screen (on/off) and the hub’s RGB light.</string>
-    <string name="gh_need_hub">Controlling them from outside the home, by voice or in routines needs a Google Home hub on this Wi-Fi (a Nest speaker or display, or Google TV).</string>
+    <string name="gh_need_hub">Google Home needs a Google Home hub on this Wi-Fi for Matter devices (a Nest speaker or display, Google TV, or Nest Wifi Pro). It also lets you control them from outside the home and by voice.</string>
     <string name="gh_remove">To remove it, open one of its devices in the Google Home app and choose Remove device. The hub restarts and can be added again.</string>
     <string name="gh_failed">Google Home couldn’t start: %1$s</string>
     <string name="gh_status_line">Matter · %1$s</string>
+    <string name="gh_not_listed">Not in the Google Home app? Google Home only keeps Matter devices when the home has a Google Home hub. Reset the link, then add it again once a hub is on this Wi-Fi.</string>
+    <string name="gh_reset">Reset Google Home link</string>
+    <string name="gh_reset_title">Reset Google Home link?</string>
+    <string name="gh_reset_body">The hub leaves every Matter home it is in and restarts. Wi-Fi and settings stay. Remove it in the Google Home app too if it is listed there.</string>
+    <string name="gh_reset_confirm">Reset</string>
 </resources>
