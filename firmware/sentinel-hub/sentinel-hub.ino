@@ -602,7 +602,7 @@ static void matterShowCode();
 // Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
 // Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
 // Editing a value: 1 tap = next preset (wraps), 2 taps = save, hold = cancel. The same presets as the app.
-enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR, UI_POWER };
+enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR, UI_POWER, UI_GHOME };
 
 // Power menu (see "Power menu" further down). Holding the light sensor (or the app's Tap button) on a page
 // for powerHoldS seconds opens it; holding for powerConfirmS seconds there runs the selected item.
@@ -616,6 +616,14 @@ static bool lightHeld = false;                     // a finger is on the light s
 static bool lightMute = false;                     // ignore the sensor until the finger is lifted (after suspend)
 static bool bootIgnore = false;                    // ignore BOOT until it is let go (it just woke the hub)
 static void powerTap();
+static bool holdNeedRelease = false;  // a hold just closed a menu: let go before a hold can open the power menu
+#define PAGE_GHOME 4                  // the Google Home page (see pageCount())
+#define GH_IDLE_MS 30000              // Google Home control closes after this long without a touch
+static uint32_t ghInputAt = 0;
+static void ghomeOpen();
+static void ghomeClose();
+static void ghomeTap();
+static void ghomeToggle();
 // Diagnostics: the last UI events (shown in /api/info as "ui"), to see what closed a menu.
 static char uiLog[10][24];
 static uint8_t uiLogN = 0;
@@ -774,6 +782,7 @@ static void onTaps(int n) {
   Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
   uiEvt("tap%d m%d %s", n, uiMode, wakeSrc);
   if (uiMode == UI_POWER) { if (n == 1) powerTap(); return; }  // 1 tap: frame to the next item
+  if (uiMode == UI_GHOME) { if (n == 1) ghomeTap(); else if (n == 2) ghomeToggle(); return; }
   if (n == 7) { if (uiMode == UI_EDIT) menuSave(menuIndex); uiMode = UI_DEVASK; return; }  // developer mode?
   if (n > 3) return;                                                                     // 4-6 taps: nothing
   if (uiMode == UI_DEVASK) { uiMode = n == 2 ? UI_DEV : UI_PAGES; pageAt = millis(); return; }
@@ -781,7 +790,7 @@ static void onTaps(int n) {
   if (uiMode == UI_QR) { if (n == 1) uiMode = UI_MENU; return; }
   if (uiMode == UI_PAGES) {
     if (n == 1) nextPage();
-    else if (n == 2) goAod();
+    else if (n == 2) { if (page == PAGE_GHOME && ghomeCount) ghomeOpen(); else goAod(); }
     else { uiMode = UI_MENU; menuIndex = 0; }
   } else if (uiMode == UI_MENU) {
     if (n == 1) menuIndex = (menuIndex + 1) % MENU_N;
@@ -804,6 +813,7 @@ static void onHold(bool first) {
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
   if (first) holdBeganAt = millis() - 700;  // a hold is reported 0.7 s after the finger went down
+  if (uiMode == UI_GHOME) { if (first) ghomeClose(); return; }  // hold = back to the page
   if (uiMode == UI_EDIT) { if (first) { menuSet(menuIndex, editBefore); uiMode = UI_MENU; } }  // hold = cancel
   else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK || uiMode == UI_QR) && first) menuExit();
 }
@@ -872,6 +882,7 @@ static void drawHint(const char *t) {
 }
 
 static void drawPower();
+static void drawGhome();
 
 // ---- Power menu -------------------------------------------------------------------------------------
 // Four items in a 2 x 2 grid: Off, Restart, Suspend, Cancel. One tap moves the frame to the next item
@@ -915,7 +926,7 @@ static void powerOpen() {
   uiEvt("popen");
 }
 
-static void powerClose(const char *why) { uiEvt("pclose %s", why); uiMode = UI_PAGES; pageAt = millis(); uiDirty = true; }
+static void powerClose(const char *why) { uiEvt("pclose %s", why); holdNeedRelease = true; uiMode = UI_PAGES; pageAt = millis(); uiDirty = true; }
 
 static bool pwByTouch = false;  // the running countdown is a finger (sensor or app), not the ToF
 
@@ -936,9 +947,14 @@ static void powerTick(uint32_t) {
   // now - pwInputAt would then wrap to ~49 days, closing the menu as "idle" on every tap.
   uint32_t now = millis();
   bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
-  if (!held) holdBeganAt = 0;
+  if (!held) { holdBeganAt = 0; holdNeedRelease = false; }
+  if (uiMode == UI_GHOME) {
+    screenWakeAt = now;
+    if (ghomeCount == 0 || (!cmdWaiting && now - ghInputAt > GH_IDLE_MS)) ghomeClose();
+    return;
+  }
   if (uiMode == UI_PAGES) {
-    if (held && holdBeganAt && screenOn && !screenAsleep() && !pairingActive() && staConfigured &&
+    if (held && holdBeganAt && !holdNeedRelease && screenOn && !screenAsleep() && !pairingActive() && staConfigured &&
         now - holdBeganAt >= powerHoldS * 1000UL) powerOpen();
     return;
   }
@@ -1091,9 +1107,117 @@ static void powerRun(int a) {
   uiDirty = true;
 }
 
+// ---- Google Home control -----------------------------------------------------------------------------
+// Two taps on the Google Home page: the same list with a frame on one device. One tap moves the frame
+// (sliding, the list scrolls when it has more than four), two taps switch the framed device, holding goes
+// back to the page. Switching goes through the phone app like a voice command (state "cmd", the app
+// answers {done}); meanwhile a dot circles where the switch is, and the title says what happened.
+#define GH_MOVE_MS 300
+#define GH_OPEN_MS 250
+static int8_t ghSel = 0, ghFrom = 0, ghPend = -1;
+static uint32_t ghOpenAt = 0, ghMoveAt = 0, ghResultAt = 0;
+static float ghScrollFrom = 0, ghScrollTo = 0;
+
+static float ghScrollFor(int sel) { return max(0, min(sel - 3, (int)ghomeCount - 4)) * 12.0f; }
+
+static void ghomeOpen() {
+  uint32_t now = millis();
+  uiMode = UI_GHOME;
+  ghSel = ghFrom = 0;
+  ghScrollFrom = ghScrollTo = 0;
+  ghOpenAt = ghInputAt = now;
+  ghMoveAt = now - GH_MOVE_MS;
+  ghPend = -1;
+  uiEvt("gopen");
+  uiDirty = true;
+}
+
+static void ghomeClose() {
+  uiEvt("gclose");
+  holdNeedRelease = true;
+  uiMode = UI_PAGES;
+  page = PAGE_GHOME;
+  pageAt = millis();
+  uiDirty = true;
+}
+
+static float ghScrollNow(uint32_t now) {
+  float e = easeStandard((now - ghMoveAt) / float(GH_MOVE_MS));
+  return ghScrollFrom + (ghScrollTo - ghScrollFrom) * e;
+}
+
+static void ghomeTap() {
+  if (!ghomeCount) return;
+  uint32_t now = millis();
+  ghScrollFrom = ghScrollNow(now);
+  ghFrom = ghSel;
+  ghSel = (ghSel + 1) % ghomeCount;
+  ghScrollTo = ghScrollFor(ghSel);
+  ghMoveAt = ghInputAt = now;
+}
+
+static void ghomeToggle() {
+  ghInputAt = millis();
+  if (ghSel >= ghomeCount || cmdWaiting || !ghome[ghSel].online) return;
+  char lb[24];
+  bool on = !ghome[ghSel].on;
+  strlcpy(cmdLine1, on ? "Turning on" : "Turning off", sizeof(cmdLine1));
+  snprintf(cmdLine2, sizeof(cmdLine2), "%.21s", ghLabel(ghSel, lb, sizeof(lb)));
+  strlcpy(cmdDevId, ghome[ghSel].id, sizeof(cmdDevId));
+  cmdDevOn = on;
+  cmdSeq++;
+  cmdAt = millis();
+  cmdWaiting = true;  // the app picks it up from /api/state and reports with {done}
+  cmdStatus = CS_PENDING;
+  ghPend = ghSel;
+  uiEvt("gtoggle %d %d", ghSel, on);
+}
+
+static void drawGhome() {
+  uint32_t now = millis();
+  if (ghSel >= ghomeCount) ghSel = ghFrom = max(0, ghomeCount - 1);
+  oled.clearBuffer();
+  // Title: what the last switch did, for 2 s after it finished; "Google Home" otherwise.
+  const char *title = "Google Home";
+  if (ghPend >= 0) {
+    if (cmdWaiting) title = cmdDevOn ? "Turning on..." : "Turning off...";
+    else {
+      if (!ghResultAt) ghResultAt = now;
+      if (now - ghResultAt < 2000) title = cmdStatus == CS_DONE ? (cmdDevOn ? "Turned on" : "Turned off") : cmdLine1;
+      else { ghPend = -1; ghResultAt = 0; }
+    }
+  }
+  drawHeader(title);
+  float scroll = ghScrollNow(now);
+  float m = easeStandard((now - ghMoveAt) / float(GH_MOVE_MS));
+  oled.setClipWindow(0, 14, 128, 64);
+  oled.setFont(u8g2_font_6x12_tf);
+  for (int i = 0; i < ghomeCount; i++) {
+    int top = 15 + i * 12 - lroundf(scroll);
+    if (top < 3 || top > 64) continue;
+    char s[24], lb[24];
+    snprintf(s, sizeof(s), "%.17s", ghLabel(i, lb, sizeof(lb)));
+    oled.drawStr(3, top + 11, s);
+    if (i == ghPend && cmdWaiting) {  // waiting for the phone: a dot going round
+      float a = now / 150.0f;
+      oled.drawCircle(116, top + 6, 3);
+      oled.drawDisc(116 + lroundf(3 * cosf(a)), top + 6 + lroundf(3 * sinf(a)), 1);
+    } else if (!ghome[i].online) oled.drawStr(110, top + 11, "--");
+    else drawSwitch(109, top + 3, ghome[i].on);
+  }
+  // The frame: slides between rows; on opening it grows out from the middle.
+  int fy = lroundf(15 + (ghFrom + (ghSel - ghFrom) * m) * 12 - scroll);
+  float g = easeStandard((now - ghOpenAt) / float(GH_OPEN_MS));
+  int fw = max(8, (int)lroundf(128 * g));
+  oled.drawRFrame((128 - fw) / 2, fy, fw, 14, 3);
+  oled.setMaxClipWindow();
+  oledShow();
+}
+
 static void drawMenu() {
   char v[16];
   if (uiMode == UI_POWER) { drawPower(); return; }
+  if (uiMode == UI_GHOME) { drawGhome(); return; }
   if (uiMode == UI_DEVASK || uiMode == UI_DEV) { drawDev(); return; }
   if (uiMode == UI_QR) { drawMatterCode(); return; }
   oled.clearBuffer();
@@ -4163,7 +4287,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE || uiMode == UI_POWER ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE || uiMode == UI_POWER || uiMode == UI_GHOME ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();
