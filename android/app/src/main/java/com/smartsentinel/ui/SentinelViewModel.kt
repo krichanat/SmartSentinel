@@ -49,6 +49,20 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
     fun cameraControl(query: String) = launchAct { repo.cameraControl(query) }
+    /** Sends voice settings or commands, e.g. voice("on" to true), voice("enroll" to true, "spot" to 2). */
+    fun voice(vararg fields: Pair<String, Any>) = launchAct {
+        repo.setVoice(buildJsonObject {
+            fields.forEach { (k, v) ->
+                when (v) {
+                    is Boolean -> put(k, v)
+                    is Number -> put(k, v)
+                    else -> put(k, v.toString())
+                }
+            }
+        })
+    }
+    /** Voice status polled while collected (live microphone level). */
+    fun voiceLive() = repo.voiceLive()
     fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
     fun connectHome() = viewModelScope.launch { repo.home.value.connect() }
     suspend fun snapshot(): Bitmap? = repo.snapshot()

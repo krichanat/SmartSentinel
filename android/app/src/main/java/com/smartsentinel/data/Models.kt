@@ -4,6 +4,41 @@ import androidx.compose.runtime.Immutable
 
 import kotlinx.serialization.Serializable
 
+/**
+ * Voice on the hub (GET/POST /api/voice, also /api/state "voice"). [word] indexes [words];
+ * [sens] 0 fewer false wakes, 1 normal, 2 hears more; [strict] 0 relaxed, 1 normal, 2 strict; [boost] x1..x8.
+ * [model] is "off", "loading", "downloading" ([progress] %), "ready" or "error". [spots] counts the samples
+ * from each place in the room. [level] and [noise] are 0..100. [last] is "owner", "stranger" or "wake".
+ */
+@Serializable
+@Immutable
+data class Voice(
+    val on: Boolean = false,
+    val word: Int = 0,
+    val words: List<String> = listOf("Hi ESP"),
+    val sens: Int = 1,
+    val match: Boolean = false,
+    val strict: Int = 1,
+    val boost: Int = 1,
+    val model: String = "off",
+    val progress: Int = 0,
+    val mic: Boolean = false,
+    val rate: Int = 0,
+    val samples: Int = 0,
+    val max: Int = 300,
+    val min: Int = 10,
+    val enrolling: Boolean = false,
+    val spot: Int = 0,
+    val spots: List<Int> = List(8) { 0 },
+    val level: Int = 0,
+    val noise: Int = 0,
+    val lastAt: Long = 0,
+    val last: String? = null,
+    val confidence: Int = 0,
+) {
+    val wordLabel: String get() = words.getOrElse(word) { "" }
+}
+
 /** JSON the hub returns from /api/state (see firmware/sentinel-hub, fillState()). */
 @Serializable
 @Immutable
@@ -21,6 +56,7 @@ data class HubState(
     /** Changes every time the hub starts; event ids restart from 1 then. */
     val boot: Long = 0,
     val display: Display = Display(),
+    val voice: Voice = Voice(),
     val weather: Weather = Weather(),
     /** Outdoor PM2.5 at the weather place (Open-Meteo air quality); null until the first reading. */
     val air: Air? = null,

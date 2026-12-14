@@ -241,6 +241,60 @@ class HubRepository(
         return act { it.setDisplay(fields) }
     }
 
+    suspend fun setVoice(fields: JsonObject): String? {
+        if (settings.value.demo) {
+            _state.update { st -> st?.copy(voice = demoVoice(st.voice, fields)) }
+            return null
+        }
+        if (base == null) return "offline"
+        return try {
+            val v = api().setVoice(fields)
+            _state.update { it?.copy(voice = v) }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            Regex("\"error\":\"([a-z_]+)\"").find(e.message ?: "")?.groupValues?.get(1) ?: "http_${e.code}"
+        } catch (e: Exception) {
+            e.message ?: "error"
+        }
+    }
+
+    private fun demoVoice(v: Voice, f: JsonObject): Voice {
+        fun int(k: String) = f[k]?.jsonPrimitive?.intOrNull
+        fun bool(k: String) = f[k]?.jsonPrimitive?.booleanOrNull
+        return v.copy(
+            on = bool("on") ?: v.on, word = int("word") ?: v.word, sens = int("sens") ?: v.sens,
+            match = bool("match") ?: v.match, strict = int("strict") ?: v.strict, boost = int("boost") ?: v.boost,
+            enrolling = bool("enroll") ?: v.enrolling, spot = int("spot") ?: v.spot,
+            samples = if (bool("clear") == true) 0 else v.samples,
+            spots = if (bool("clear") == true) List(8) { 0 } else v.spots,
+            model = if (bool("on") == true) "ready" else v.model,
+        )
+    }
+
+    /**
+     * The hub's voice status while something collects it (the voice screens), for the live microphone
+     * level: every 300 ms at home, every second through the cloud link.
+     */
+    fun voiceLive(): Flow<Voice> = link.flatMapLatest { l ->
+        if (settings.value.demo) return@flatMapLatest state.map { it?.voice ?: Voice() }
+        if (base == null) return@flatMapLatest emptyFlow()
+        flow {
+            while (true) {
+                try {
+                    val v = api().voice()
+                    _state.update { it?.copy(voice = v) }
+                    emit(v)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                delay(if (route == Route.CLOUD) 1000 else 300)
+            }
+        }
+    }
+
     private fun demoWeather(w: Weather, f: JsonObject): Weather {
         val p = { k: String -> f[k]?.jsonPrimitive }
         val lat = p("wxLat")?.doubleOrNull
@@ -407,7 +461,6 @@ class HubRepository(
             sensor = Sensor(Math.round(temp * 10) / 10.0, Math.round(hum).toDouble(), 1, true),
             outputs = prev?.outputs?.takeIf { it.isNotEmpty() } ?: listOf(
                 HubOutput("led", "RGB LED", true, "#FFB347"),
-                HubOutput("out1", "Output 1 (GPIO 5)", false, gpio = 5),
                 HubOutput("out2", "Output 2 (GPIO 6)", true, gpio = 6),
             ),
             camera = prev?.camera ?: Camera(true, "vga", "OV3660", false, 1, 0, 12),

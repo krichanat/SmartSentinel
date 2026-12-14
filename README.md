@@ -114,7 +114,8 @@ Secrets are never committed: `firmware/*/secrets.h`, `cloud/.secrets.env` and `c
 | DHT11 (3-pin module) | + / − / DATA | 3V3 / GND / **GPIO4** |
 | VL53L0X ToF (I²C 0x29) | VIN / GND / SDA / SCL / XSHUT | 3V3 / GND / **GPIO8** / **GPIO9** / **GPIO15** (XSHUT optional) |
 | Light sensor (LDR module, analog OUT) | VCC / GND / OUT | 3V3 / GND / **GPIO7** |
-| Output 1 / 2 (relay or LED) | IN | **GPIO5** / **GPIO6** |
+| Microphone MAX4466 (analog) | VCC / GND / OUT | **3V3** (not 5 V) / GND / **GPIO5** |
+| Output 2 (relay or LED) | IN | **GPIO6** |
 | On-board RGB LED | | GPIO48 |
 | BOOT button | | GPIO0 |
 
@@ -203,6 +204,7 @@ The hub is a **Matter** device over Wi-Fi with four endpoints: temperature senso
 - The firmware uses the test vendor ID `0xFFF1` / product ID `0x8000`. Register these in the [Google Home Developer Console](https://console.home.google.com) (Matter integration) with the same Google account the Google Home app uses.
 - Google Home needs a **Google Home hub** (Nest speaker or display, Google TV, Nest Wifi Pro) on the same network to keep Matter devices.
 - `POST /api/display {"matterReset":true}` leaves every Matter fabric and restarts; Wi-Fi and settings stay.
+- `GET /api/voice` wake word and voice match settings and status (live mic level); `POST /api/voice` `{on, word, sens, match, strict, boost}`, `{enroll, spot}` to collect voice match samples, `{clear: true}` to forget them. `GET /api/voice/rec?ms=2000` the newest microphone audio as a WAV, for checking the mic (home network only).
 - `GET /api/oled` one frame of the OLED (8-byte header + 1024-byte U8g2 buffer); `GET /api/oled/stream` the same frames back to back while the panel changes (home network only).
 
 ### Without a Google Home hub: cloud-to-cloud

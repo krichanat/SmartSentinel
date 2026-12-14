@@ -99,7 +99,8 @@ import kotlin.math.roundToInt
  * The hub's OLED, laid out after the Android settings guidelines
  * (source.android.com/docs/core/settings/settings-guidelines):
  * - its own screen, linked from Settings, with an illustration (a preview of the OLED) at the top;
- * - a main switch for the whole feature, which disables the related settings when off;
+ * - a switch at the top that lights the screen now or lets it sleep; every setting stays changeable while
+ *   the screen is dark (it only says whether the panel is lit at the moment);
  * - groups with headers, each row's summary showing its current value;
  * - choices in a radio dialog instead of typed numbers, sliders for continuous values;
  * - rarely used settings under "Advanced" (3 or more of them), expanded in place;
@@ -119,7 +120,6 @@ internal fun duration(s: Int): String =
 /** Summary for the row in Settings that opens this screen. */
 @Composable
 fun hubDisplaySummary(d: Display): String = when {
-    !d.on -> stringResource(R.string.state_off)
     d.sleepSeconds == 0 -> stringResource(R.string.display_on_always)
     else -> stringResource(R.string.after_dur, duration(d.sleepSeconds))
 }
@@ -143,7 +143,7 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                     HubPanel(vm, st, aod = false)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(pageName(d.page), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FilledTonalButton(onClick = { vm.display("next" to true) }, enabled = d.on) {
+                        FilledTonalButton(onClick = { vm.display("next" to true) }) {
                             Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(stringResource(R.string.screen_next), modifier = Modifier.padding(start = 8.dp))
                         }
@@ -159,13 +159,13 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                         val now = if (d.distance in 0..2000) stringResource(R.string.dist_cm, (d.distance + 5) / 10) else "—"
                         HubItem(0, 3, Icons.Filled.FrontHand, stringResource(R.string.wake_near),
                             if (d.tof) stringResource(R.string.wake_near_line, d.wakeMm / 10, now) else stringResource(R.string.screen_wake_no_tof),
-                            enabled = d.on && d.tof) { dialog = "wake" }
+                            enabled = d.tof) { dialog = "wake" }
                         HubItem(1, 3, Icons.Filled.Schedule, stringResource(R.string.tof_hours),
                             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
                             else if (d.tofFrom == d.tofTo) stringResource(R.string.tof_hours_all)
                             else stringResource(R.string.aod_hours_line, hhmm(d.tofFrom), hhmm(d.tofTo)),
-                            enabled = d.on && d.tof) { dialog = "tofHours" }
-                        HubToggle(2, 3, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_short), d.tap, enabled = d.on) { vm.display("tap" to it) }
+                            enabled = d.tof) { dialog = "tofHours" }
+                        HubToggle(2, 3, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_short), d.tap) { vm.display("tap" to it) }
                     }
                 }
             }
@@ -174,13 +174,12 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                     SectionHeader(stringResource(R.string.group_sleep))
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         HubItem(0, 2, Icons.Filled.Bedtime, stringResource(R.string.sleep_nobody),
-                            if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.after_dur, duration(d.sleepSeconds)),
-                            enabled = d.on) { dialog = "sleep" }
+                            if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.after_dur, duration(d.sleepSeconds))) { dialog = "sleep" }
                         HubItem(1, 2, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
                             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
                             else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
                             else duration(d.handOffSeconds),
-                            enabled = d.on && d.tof) { dialog = "hand" }
+                            enabled = d.tof) { dialog = "hand" }
                     }
                 }
             }
@@ -247,12 +246,11 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                         ) { Text(stringResource(R.string.advanced)) }
                         if (advanced) {
                             HubItem(1, n, null, stringResource(R.string.screen_page),
-                                if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.every_dur, duration(d.pageSeconds)),
-                                enabled = d.on) { dialog = "page" }
-                            HubToggle(2, n, null, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds, enabled = d.on) { vm.display("seconds" to it) }
+                                if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.every_dur, duration(d.pageSeconds))) { dialog = "page" }
+                            HubToggle(2, n, null, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
                             HubToggle(3, n, null, stringResource(R.string.wake_to_main),
-                                stringResource(if (d.wakeToMain) R.string.wake_to_main_on else R.string.wake_to_main_off), d.wakeToMain, enabled = d.on) { vm.display("wakeToMain" to it) }
-                            HubToggle(4, n, null, stringResource(R.string.pixel_shift), stringResource(R.string.pixel_shift_desc), d.pixelShift, enabled = d.on) { vm.display("pixelShift" to it) }
+                                stringResource(if (d.wakeToMain) R.string.wake_to_main_on else R.string.wake_to_main_off), d.wakeToMain) { vm.display("wakeToMain" to it) }
+                            HubToggle(4, n, null, stringResource(R.string.pixel_shift), stringResource(R.string.pixel_shift_desc), d.pixelShift) { vm.display("pixelShift" to it) }
                         }
                     }
                 }
@@ -357,7 +355,7 @@ fun HubWeatherScreen(vm: SentinelViewModel, nav: Nav) {
 // ---------- pieces ----------
 
 @Composable
-private fun PreviewCard(content: @Composable () -> Unit) {
+internal fun PreviewCard(content: @Composable () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = MaterialTheme.shapes.extraLarge,
@@ -374,7 +372,7 @@ private fun PreviewCard(content: @Composable () -> Unit) {
  * A large primary-container row; the whole row toggles.
  */
 @Composable
-private fun MainSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun MainSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Surface(
         color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.extraLarge,
@@ -396,7 +394,7 @@ private fun MainSwitch(title: String, checked: Boolean, onChange: (Boolean) -> U
 }
 
 @Composable
-private fun Footer(text: String) {
+internal fun Footer(text: String) {
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp)) {
         HorizontalDivider()
         Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -416,7 +414,7 @@ private fun pageName(page: Int): String = stringResource(
  * the panel's 2:1 shape. The main page is drawn for every page except the weather and network ones.
  */
 @Composable
-private fun HubPanel(vm: SentinelViewModel, st: HubState, aod: Boolean) {
+internal fun HubPanel(vm: SentinelViewModel, st: HubState, aod: Boolean) {
     val frames = remember(vm) { vm.oledFrames() }
     val frame by frames.collectAsStateWithLifecycle(initialValue = null)
     val f = frame
@@ -506,7 +504,7 @@ private fun OledPreview(st: HubState, aod: Boolean) {
 
 /** Android's radio selection dialog: a tap picks and closes. A value set elsewhere is listed too. */
 @Composable
-private fun ChoiceDialog(title: String, hint: String, choices: List<Int>, current: Int, label: @Composable (Int) -> String, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+internal fun ChoiceDialog(title: String, hint: String, choices: List<Int>, current: Int, label: @Composable (Int) -> String, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val all = if (current in choices) choices else (choices.filter { it != 0 } + current).sorted().let { l -> if (0 in choices) (if (choices.first() == 0) listOf(0) + l else l + 0) else l }
     AlertDialog(
         onDismissRequest = onDismiss,

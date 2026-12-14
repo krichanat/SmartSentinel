@@ -2,7 +2,8 @@
 //
 // Wiring (see README):  OLED 1.3" SH1106 I2C: SDA GPIO8, SCL GPIO9, VCC 3V3
 //                       DHT11 module: DATA GPIO4, VCC 3V3
-//                       Outputs: on-board RGB LED, GPIO5, GPIO6 (relay or MOSFET inputs)
+//                       Microphone MAX4466: OUT GPIO5 (ADC1_CH4), VCC 3V3
+//                       Outputs: on-board RGB LED, GPIO6 (relay or MOSFET input)
 //
 // Networking
 //  * Always runs its own WPA2 access point "SmartSentinel-XXXX" (192.168.4.1).
@@ -46,6 +47,7 @@
 #include <mbedtls/platform.h>
 #include <mbedtls/base64.h>
 #include "secrets.h"
+#include "voice.h"
 #ifndef SENTINEL_CLOUD_HOST
 #define SENTINEL_CLOUD_HOST ""  // Google Home cloud link (cloud/ Worker); empty = off
 #define SENTINEL_CLOUD_KEY ""
@@ -67,6 +69,7 @@ static int8_t morphDir = 0;  // -1 main -> AOD, +1 AOD -> main
 #define PIN_DHT 4
 #define PIN_BOOT 0  // BOOT button, read after start-up only
 #define PIN_LIGHT 7   // light sensor OUT/AO (ADC1_CH6, same header as the other sensors)
+#define PIN_MIC 5     // MAX4466 OUT (ADC1_CH4); VCC on 3V3, not 5 V
 #define PIN_TOF_XSHUT 15  // optional
 #ifndef PIN_RGB_LED
 #define PIN_RGB_LED 48
@@ -91,7 +94,6 @@ struct Output {
 };
 static Output outputs[] = {
   {"led", "RGB LED", -1, false, 255, 255, 255},
-  {"out1", "Output 1 (GPIO 5)", 5, false, 0, 0, 0},
   {"out2", "Output 2 (GPIO 6)", 6, false, 0, 0, 0},
 };
 static const int OUTPUT_COUNT = sizeof(outputs) / sizeof(outputs[0]);
@@ -380,6 +382,21 @@ static WakeLog wakeLog[12];
 static int wakeLogN = 0;
 
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
+
+// Voice on the screen: the wake word animation, or voice match samples being collected.
+enum VoiceUi : uint8_t { VU_NONE, VU_HEARD, VU_ENROLL };
+static uint8_t voiceUi = VU_NONE;
+static VoiceEvent voiceResult = VE_NONE, voiceFlash = VE_NONE;
+static uint32_t voiceUiAt = 0, voiceFlashAt = 0;
+static bool voiceWasOff = false;  // the screen was off or on the AOD when the wake word came
+static const uint16_t VOICE_RINGS_MS = 700, VOICE_RESULT_MS = 1100;
+
+// The light sensor shares ADC1 with the microphone stream; -1 = no reading yet.
+static int lightRead() {
+  int v = voiceLight();
+  if (v == -1) return analogRead(PIN_LIGHT);
+  return v < 0 ? -1 : v;
+}
 
 // ----- mirror of the panel for the app -----
 // Every frame sent to the OLED is also copied here, with the panel's contrast and power, so the app can
@@ -1338,7 +1355,7 @@ static void morphFrame(float t) {
 }
 
 static bool canMorph() {
-  return oledOk && uiMode == UI_PAGES && page == 0 && !pairingActive() && staConfigured &&
+  return oledOk && uiMode == UI_PAGES && page == 0 && !pairingActive() && staConfigured && voiceUi == VU_NONE &&
          !(activeAlerts && (millis() / 1000) % 10 < 3);
 }
 
@@ -1513,6 +1530,91 @@ static void matterLeaveAll() {
   Serial.printf("[matter] left %d fabric(s)\n", n);
 }
 
+// ---------- voice screens ----------
+static void drawMic(int cx, int cy) {  // 13 x 16 microphone centred on (cx, cy)
+  oled.drawRBox(cx - 3, cy - 8, 7, 11, 3);
+  oled.drawCircle(cx, cy - 2, 6, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+  oled.drawVLine(cx, cy + 4, 3);
+  oled.drawHLine(cx - 3, cy + 7, 7);
+}
+
+static void drawCentered(const char *t, int y) { oled.drawUTF8((128 - oled.getUTF8Width(t)) / 2, y, t); }
+
+static void drawThick(int x0, int y0, int x1, int y1) {
+  oled.drawLine(x0, y0, x1, y1);
+  oled.drawLine(x0, y0 + 1, x1, y1 + 1);
+}
+
+// Wake word heard: rings go out from the microphone, then the voice match result (a tick or a cross)
+// grows in its place. With voice match off there is no result: the rings, then the main page.
+static void drawVoiceHeard() {
+  uint32_t t = millis() - voiceUiAt;
+  const int cx = 64, cy = 28;
+  char word[24];
+  snprintf(word, sizeof(word), "\"%s\"", VOICE_WORDS[voiceConfig().word].label);
+  oled.setFont(u8g2_font_6x12_tr);
+  if (t < VOICE_RINGS_MS || voiceResult == VE_WAKE) {
+    drawMic(cx, cy);
+    for (int i = 0; i < 3; i++) {
+      float p = ramp(t, i * 140.0f, i * 140.0f + 420.0f);
+      if (p <= 0 || p >= 1) continue;
+      oled.drawCircle(cx, cy, 10 + lroundf(easeStandard(p) * 20));
+    }
+    drawCentered(word, 62);
+    return;
+  }
+  float g = easeStandard(ramp(t, VOICE_RINGS_MS, VOICE_RINGS_MS + 250.0f));
+  int r = max(1L, lroundf(12 * g));
+  bool ok = voiceResult == VE_OWNER;
+  if (ok) {
+    oled.drawDisc(cx, cy, r);
+    if (g > 0.6f) {
+      oled.setDrawColor(0);
+      drawThick(cx - 6, cy, cx - 2, cy + 4);
+      drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
+      oled.setDrawColor(1);
+    }
+  } else {
+    oled.drawCircle(cx, cy, r);
+    if (g > 0.6f) { drawThick(cx - 5, cy - 5, cx + 5, cy + 5); drawThick(cx + 5, cy - 5, cx - 5, cy + 5); }
+  }
+  drawCentered(ok ? "Voice matched" : "Not your voice", 62);
+}
+
+// Voice match samples: how many so far, the phrase to say, and the microphone level live.
+static void drawVoiceEnroll() {
+  drawHeader("Voice Match");
+  char s[32];
+  int n = voiceSamples();
+  oled.setFont(u8g2_font_logisoso22_tn);
+  snprintf(s, sizeof(s), "%d", n);
+  oled.drawStr(0, 41, s);
+  int w = oled.getStrWidth(s);
+  oled.setFont(u8g2_font_6x12_tr);
+  snprintf(s, sizeof(s), "/%d", VOICE_MAX_SAMPLES);
+  oled.drawStr(w + 2, 41, s);
+  // Microphone with a ring that follows the level; a sample just kept fills it for a moment.
+  const int cx = 108, cy = 28;
+  uint32_t ft = millis() - voiceFlashAt;
+  bool flash = voiceFlash != VE_NONE && ft < 900;
+  if (flash && voiceFlash == VE_SAMPLE) {
+    float p = easeStandard(ramp(ft, 0, 250));
+    oled.drawDisc(cx, cy, max(1L, lroundf(13 * p)));
+    oled.setDrawColor(0);
+    drawThick(cx - 6, cy, cx - 2, cy + 4);
+    drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
+    oled.setDrawColor(1);
+  } else {
+    drawMic(cx, cy);
+    oled.drawCircle(cx, cy, 10 + voiceLevel() * 8 / 100);
+  }
+  oled.drawFrame(0, 46, 90, 5);
+  oled.drawBox(1, 47, voiceLevel() * 88 / 100, 3);
+  oled.setFont(u8g2_font_6x12_tr);
+  if (flash) oled.drawStr(0, 63, voiceFlash == VE_SAMPLE ? (n >= VOICE_MAX_SAMPLES ? "All 300 kept" : "Got it") : "Again, a bit louder");
+  else { snprintf(s, sizeof(s), "Say \"%s\"", VOICE_WORDS[voiceConfig().word].label); oled.drawStr(0, 63, s); }
+}
+
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
@@ -1524,6 +1626,12 @@ static void drawOled() {
   }
   if (uiMode != UI_PAGES && !pairingActive() && staConfigured) { drawMenu(); return; }
   oled.clearBuffer();
+  if (voiceUi != VU_NONE && !pairingActive() && staConfigured) {
+    if (voiceUi == VU_ENROLL) drawVoiceEnroll(); else drawVoiceHeard();
+    memcpy(lastFrame, oled.getBufferPtr(), sizeof(lastFrame));
+    oledShow();
+    return;
+  }
   if (pairingActive()) {
     drawHeader("Pair phone");
     oled.setFont(u8g2_font_logisoso22_tn);
@@ -1732,6 +1840,7 @@ static void fillState(JsonDocument &d) {
   if (activeAlerts & A_CAMERA) al.add("camera_offline");
   JsonObject t = d["thresholds"].to<JsonObject>();
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
+  fillVoice(d["voice"].to<JsonObject>());
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain; disp["pixelShift"] = pixelShift;
@@ -1808,6 +1917,73 @@ static esp_err_t pairHandler(httpd_req_t *req) {
   d["tls"] = SENTINEL_TLS_SHA256;
   addEvent("paired", true, 0);
   return sendJson(req, d);
+}
+
+// Voice settings and status, also part of /api/state as "voice".
+static void fillVoice(JsonObject v) {
+  VoiceCfg c = voiceConfig();
+  VoiceStatus st;
+  voiceStatus(st);
+  v["on"] = c.on; v["word"] = c.word; v["sens"] = c.sens; v["match"] = c.match; v["strict"] = c.strict; v["boost"] = c.boost;
+  JsonArray w = v["words"].to<JsonArray>();
+  for (int i = 0; i < VOICE_WORD_N; i++) w.add(VOICE_WORDS[i].label);
+  v["model"] = st.model; v["progress"] = st.progress; v["mic"] = st.adc; v["rate"] = st.rate;
+  v["samples"] = st.samples; v["max"] = VOICE_MAX_SAMPLES; v["min"] = VOICE_MIN_SAMPLES;
+  v["enrolling"] = st.enrolling; v["spot"] = st.spot;
+  JsonArray sp = v["spots"].to<JsonArray>();
+  for (int i = 0; i < VOICE_SPOTS; i++) sp.add(st.spotCount[i]);
+  v["level"] = voiceLevel(); v["noise"] = st.noise;
+  if (st.lastResult != VE_NONE) {
+    v["lastAt"] = st.lastAt;
+    v["last"] = st.lastResult == VE_OWNER ? "owner" : st.lastResult == VE_STRANGER ? "stranger" : "wake";
+    v["confidence"] = st.lastConfidence;
+  }
+}
+
+// GET /api/voice: the "voice" part of the state alone (the app polls it for the live microphone level).
+// POST /api/voice: {on, word, sens, match, strict, boost} settings, {enroll: bool, spot: 0..7} collecting
+// voice match samples, {clear: true} forgets them.
+static esp_err_t voiceHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  if (req->method == HTTP_POST) {
+    JsonDocument in;
+    if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+    VoiceCfg c = voiceConfig();
+    if (!in["on"].isNull()) c.on = in["on"].as<bool>();
+    if (!in["word"].isNull()) c.word = constrain(in["word"].as<int>(), 0, VOICE_WORD_N - 1);
+    if (!in["sens"].isNull()) c.sens = constrain(in["sens"].as<int>(), 0, 2);
+    if (!in["match"].isNull()) c.match = in["match"].as<bool>();
+    if (!in["strict"].isNull()) c.strict = constrain(in["strict"].as<int>(), 0, 2);
+    if (!in["boost"].isNull()) { int b = in["boost"].as<int>(); if (b == 1 || b == 2 || b == 4 || b == 8) c.boost = b; }
+    voiceConfigure(c);
+    if (in["clear"] == true) voiceClear();
+    if (!in["enroll"].isNull()) voiceEnroll(in["enroll"].as<bool>(), in["spot"] | 0);
+    else if (!in["spot"].isNull() && voiceEnrolling()) voiceEnroll(true, in["spot"].as<int>());
+  }
+  JsonDocument d;
+  fillVoice(d.to<JsonObject>());
+  return sendJson(req, d);
+}
+
+// GET /api/voice/rec?ms=2000: the newest microphone audio as a 16 kHz mono WAV (up to 2 s), to check the mic.
+static esp_err_t voiceRecHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  char q[32] = "", v[8] = "";
+  int ms = 2000;
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "ms", v, sizeof(v)) == ESP_OK) ms = constrain(atoi(v), 100, 2000);
+  size_t n = 16 * ms;
+  uint8_t *b = (uint8_t *)ps_malloc(44 + n * 2);
+  if (!b) return sendError(req, "503 Service Unavailable", "no_memory");
+  n = voiceRecord((int16_t *)(b + 44), n);
+  uint32_t data = n * 2, riff = 36 + data, rate = 16000, byteRate = 32000, fmtLen = 16;
+  uint16_t pcm = 1, ch = 1, align = 2, bits = 16;
+  memcpy(b, "RIFF", 4); memcpy(b + 4, &riff, 4); memcpy(b + 8, "WAVEfmt ", 8); memcpy(b + 16, &fmtLen, 4);
+  memcpy(b + 20, &pcm, 2); memcpy(b + 22, &ch, 2); memcpy(b + 24, &rate, 4); memcpy(b + 28, &byteRate, 4);
+  memcpy(b + 32, &align, 2); memcpy(b + 34, &bits, 2); memcpy(b + 36, "data", 4); memcpy(b + 40, &data, 4);
+  httpd_resp_set_type(req, "audio/wav");
+  esp_err_t r = httpd_resp_send(req, (const char *)b, 44 + data);
+  free(b);
+  return r;
 }
 
 static esp_err_t stateHandler(httpd_req_t *req) {
@@ -2247,7 +2423,7 @@ static esp_err_t historyHandler(httpd_req_t *req) {
 
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 20;
+  cfg.max_uri_handlers = 24;
   cfg.max_open_sockets = 10;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
@@ -2276,12 +2452,15 @@ static void startHttp() {
     {.uri = "/api/history", .method = HTTP_GET, .handler = historyHandler},
     {.uri = "/api/oled", .method = HTTP_GET, .handler = oledHandler},
     {.uri = "/api/oled/stream", .method = HTTP_GET, .handler = oledStreamHandler},
+    {.uri = "/api/voice", .method = HTTP_GET, .handler = voiceHandler},
+    {.uri = "/api/voice", .method = HTTP_POST, .handler = voiceHandler},
+    {.uri = "/api/voice/rec", .method = HTTP_GET, .handler = voiceRecHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
   // HTTPS: the API only (no Wi-Fi setup pages). This is the port to forward on the router.
   httpd_ssl_config_t ssl = HTTPD_SSL_CONFIG_DEFAULT();
-  ssl.httpd.max_uri_handlers = 16;
+  ssl.httpd.max_uri_handlers = 20;
   ssl.httpd.max_open_sockets = 4;  // each TLS session costs ~40 KB
   ssl.httpd.lru_purge_enable = true;
   ssl.httpd.ctrl_port = 32770;     // the HTTP server already uses the default control port
@@ -2344,7 +2523,7 @@ static void serialCommand(String line) {
         st = (tofDev.readReg(0x14) >> 3) & 0x0F; sig = tofDev.readReg16Bit(0x14 + 6); amb = tofDev.readReg16Bit(0x14 + 8);
       }
       // status 11 = valid; signal/ambient in MCPS (9.7 fixed point)
-      Serial.printf("[tof] %d st=%u sig=%.2f amb=%.2f light=%d\n", st == 11 ? mm : 8190, st, sig / 128.0, amb / 128.0, analogRead(PIN_LIGHT));
+      Serial.printf("[tof] %d st=%u sig=%.2f amb=%.2f light=%d\n", st == 11 ? mm : 8190, st, sig / 128.0, amb / 128.0, lightRead());
       delay(100);
     }
     Serial.println("[tof] done");
@@ -2537,7 +2716,7 @@ static void historyTask(void *) {
   Serial.printf("[hist] FAT %s\n", fs ? "ok" : "failed");
   hist = (HistPoint *)ps_malloc(sizeof(HistPoint) * HIST_N);
   if (!hist) vTaskDelete(nullptr);
-  if (fs) histLoad();
+  if (fs) { histLoad(); voiceFsReady(); }
   uint32_t lastSave = millis();
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -2742,8 +2921,8 @@ static const char *cloudRun(JsonVariantConst cmd) {
 // handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
 // anyway), the Wi-Fi setup pages or the camera and OLED streams.
 static bool relayAllowed(const char *m, const char *p) {
-  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled"};
-  static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled", "/api/voice"};
+  static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display", "/api/voice"};
   size_t n = strcspn(p, "?");
   auto in = [&](const char *const *list, size_t count) {
     for (size_t i = 0; i < count; i++) if (strlen(list[i]) == n && !strncmp(p, list[i], n)) return true;
@@ -2960,6 +3139,7 @@ void setup() {
   Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
 
   prefs.begin("sentinel");
+  voiceBegin(PIN_MIC, PIN_LIGHT);  // ADC1 stream: before anything reads the light sensor
   strlcpy(staSsid, prefs.getString("ssid", "").c_str(), sizeof(staSsid));
   strlcpy(staPass, prefs.getString("pass", "").c_str(), sizeof(staPass));
   staConfigured = staSsid[0] != 0;
@@ -3159,6 +3339,34 @@ void loop() {
     }
   }
 
+  // Voice: the wake word wakes the screen with its animation; collecting voice match samples keeps the
+  // sample screen up (and the screen on) until the app stops it or 5 minutes pass without a sample.
+  {
+    Guard g;
+    bool ready = uiMode == UI_PAGES && !pairingActive() && staConfigured;
+    bool enr = voiceEnrolling();
+    if (enr && voiceUi != VU_ENROLL && ready) { voiceUi = VU_ENROLL; voiceFlash = VE_NONE; wakeSrc = "voice"; if (aodActive && !screenOn) aodActive = false; wakeScreen(); }
+    if (!enr && voiceUi == VU_ENROLL) { voiceUi = VU_NONE; uiDirty = true; }
+    if (voiceUi == VU_ENROLL) screenWakeAt = now;
+    voiceTick();
+    VoiceEvent ev = voicePoll();
+    if (ev == VE_SAMPLE || ev == VE_RETRY) { voiceFlash = ev; voiceFlashAt = now; uiDirty = true; }
+    else if (ev != VE_NONE && voiceUi != VU_ENROLL && ready) {
+      voiceWasOff = screenAsleep() || aodActive;
+      voiceUi = VU_HEARD;
+      voiceResult = ev;
+      voiceUiAt = now;
+      wakeSrc = "voice";
+      if (aodActive && !screenOn) aodActive = false;  // no AOD morph: the voice screen comes first
+      wakeScreen();
+    }
+    if (voiceUi == VU_HEARD && now - voiceUiAt > (voiceResult == VE_WAKE ? VOICE_RINGS_MS : VOICE_RINGS_MS + VOICE_RESULT_MS)) {
+      voiceUi = VU_NONE;
+      uiDirty = true;
+      if (voiceResult == VE_STRANGER && voiceWasOff) sleepScreen();
+    }
+  }
+
   // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
   static uint32_t lastLight = 0, lastBright = 0;
   // Light-sensor gestures, sampled every 20 ms. A finger on the sensor makes the reading jump far
@@ -3168,9 +3376,10 @@ void loop() {
   static bool covered = false, holdFired = false;
   static uint32_t coverStart = 0, holdRepeatAt = 0, lastRelease = 0;
   static uint8_t tapCount = 0;
-  if (now - lastLight >= 20) {
+  int lightNow = now - lastLight >= 20 ? lightRead() : -1;
+  if (lightNow >= 0) {
     lastLight = now;
-    int raw = analogRead(PIN_LIGHT);
+    int raw = lightNow;
     lightRaw = raw;
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
@@ -3231,7 +3440,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (uiDirty || now - lastOled > (secAnimating() || sliding ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();

@@ -118,6 +118,10 @@ class SentinelApi(
     suspend fun setDisplay(fields: JsonObject): HubState =
         json.decodeFromString(call("/api/display", fields.toString()))
 
+    suspend fun voice(): Voice = json.decodeFromString(call("/api/voice"))
+
+    suspend fun setVoice(fields: JsonObject): Voice = json.decodeFromString(call("/api/voice", fields.toString()))
+
     suspend fun cameraControl(query: String): JsonObject =
         json.decodeFromString(call("/api/camera/control?$query", timeoutMs = 6000))
 
