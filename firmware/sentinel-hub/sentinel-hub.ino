@@ -618,7 +618,7 @@ static bool bootIgnore = false;                    // ignore BOOT until it is le
 static void powerTap();
 static bool holdNeedRelease = false;  // a hold just closed a menu: let go before a hold can open the power menu
 #define PAGE_GHOME 4                  // the Google Home page (see pageCount())
-#define GH_IDLE_MS 30000              // Google Home control closes after this long without a touch
+#define GH_IDLE_MS 300000             // Google Home control keeps the screen on this long after the last touch
 static uint32_t ghInputAt = 0;
 static void ghomeOpen();
 static void ghomeClose();
@@ -813,7 +813,7 @@ static void onHold(bool first) {
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
   if (first) holdBeganAt = millis() - 700;  // a hold is reported 0.7 s after the finger went down
-  if (uiMode == UI_GHOME) { if (first) ghomeClose(); return; }  // hold = back to the page
+  if (uiMode == UI_GHOME) { if (first) { uiEvt("ghold"); ghomeClose(); } return; }  // hold = back to the page
   if (uiMode == UI_EDIT) { if (first) { menuSet(menuIndex, editBefore); uiMode = UI_MENU; } }  // hold = cancel
   else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK || uiMode == UI_QR) && first) menuExit();
 }
@@ -949,8 +949,9 @@ static void powerTick(uint32_t) {
   bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
   if (!held) { holdBeganAt = 0; holdNeedRelease = false; }
   if (uiMode == UI_GHOME) {
-    screenWakeAt = now;
-    if (ghomeCount == 0 || (!cmdWaiting && now - ghInputAt > GH_IDLE_MS)) ghomeClose();
+    // Only a hold leaves (the device list can be empty for a moment while the app refreshes it).
+    // The screen stays on until GH_IDLE_MS after the last touch, then sleeps as usual (burn-in).
+    if (now - ghInputAt < GH_IDLE_MS) screenWakeAt = now;
     return;
   }
   if (uiMode == UI_PAGES) {
@@ -1147,6 +1148,7 @@ static float ghScrollNow(uint32_t now) {
 }
 
 static void ghomeTap() {
+  ghInputAt = millis();
   if (!ghomeCount) return;
   uint32_t now = millis();
   ghScrollFrom = ghScrollNow(now);
@@ -1188,6 +1190,12 @@ static void drawGhome() {
     }
   }
   drawHeader(title);
+  if (!ghomeCount) {
+    oled.setFont(u8g2_font_6x12_tr);
+    oled.drawStr((128 - oled.getStrWidth("Updating list...")) / 2, 40, "Updating list...");
+    oledShow();
+    return;
+  }
   float scroll = ghScrollNow(now);
   float m = easeStandard((now - ghMoveAt) / float(GH_MOVE_MS));
   oled.setClipWindow(0, 14, 128, 64);

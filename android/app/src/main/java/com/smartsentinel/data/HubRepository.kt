@@ -227,7 +227,9 @@ class HubRepository(
         val payload = devices to phonemes
         val last = lastPushed
         val now = System.currentTimeMillis()
-        if (devices.isEmpty() && last == null) return
+        // Google Home's list is empty for a moment while it reloads (after switching a device too):
+        // never send that, or the hub's screen loses its devices.
+        if (devices.isEmpty()) return
         // The hub forgets the list when it restarts (or a name changed there): send again if it differs.
         val hubHas = st.ghome.map { it.id } == devices.take(8).map { it.id } && st.ghome.all { it.voice == (it.id in phonemes) }
         if (last != null && last.first == payload && hubHas && now - last.second < 60_000) return
