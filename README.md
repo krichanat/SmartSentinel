@@ -150,6 +150,21 @@ The hub is a **Matter** device over Wi-Fi with four endpoints: temperature senso
 - Google Home needs a **Google Home hub** (Nest speaker or display, Google TV, Nest Wifi Pro) on the same network to keep Matter devices.
 - `POST /api/display {"matterReset":true}` leaves every Matter fabric and restarts; Wi-Fi and settings stay.
 
+### Without a Google Home hub: cloud-to-cloud
+
+`cloud/` is a Cloudflare Worker (free plan) that Google Home talks to instead:
+
+- The hub keeps an outgoing WebSocket (wss) open to the Worker, so no port forwarding is needed. It sends its state when something changes and answers commands.
+- The Worker does OAuth account linking (one-time link code), and Google's SYNC / QUERY / EXECUTE / DISCONNECT intents. Google sees: desk climate, outdoor air (PM2.5, temperature, humidity), the screen, the RGB light and the two outputs.
+
+Setup:
+
+1. `cd cloud && npm install && npx wrangler login && npx wrangler deploy`
+2. Make `HUB_KEY`, `LINK_CODE`, `CLIENT_ID`, `CLIENT_SECRET` (random strings) and upload them with `npx wrangler secret put NAME`.
+3. In `firmware/sentinel-hub/secrets.h` set `SENTINEL_CLOUD_HOST` to the Worker host and `SENTINEL_CLOUD_KEY` to `HUB_KEY`, then flash. `/api/info` shows `"cloud":"up"`.
+4. Google Home Developer Console → Cloud-to-cloud: client ID and secret, Authorization URL `https://<worker>/oauth/authorize`, Token URL `https://<worker>/oauth/token`, Fulfillment URL `https://<worker>/smarthome`.
+5. Google Home app → Add → Works with Google → search for the integration (shown as "[test]") → type the link code.
+
 The older `GoogleHomeBridge` (Google Home APIs, mirrors other Google Home devices to the hub screen) still needs that SDK, which Google only provides after registration at <https://developers.home.google.com/apis/android>.
 
 ## License

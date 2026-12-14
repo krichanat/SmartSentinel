@@ -35,3 +35,14 @@ if ! grep -q SENTINEL_TLS_CERT "$HUB"; then
   rm -rf "$tmp"
   echo "added TLS identity to $HUB (sha256 $fp)"
 fi
+
+# Google Home cloud link (cloud/ Worker). Set the host after deploying the Worker; the key must match its HUB_KEY.
+if ! grep -q SENTINEL_CLOUD_KEY "$HUB"; then
+  {
+    echo
+    echo "// Google Home cloud link: Worker host (empty = off) and the key the Worker checks (wrangler secret HUB_KEY)"
+    echo '#define SENTINEL_CLOUD_HOST ""'
+    echo "#define SENTINEL_CLOUD_KEY \"$(rnd 40)\""
+  } >> "$HUB"
+  echo "added cloud link key to $HUB"
+fi

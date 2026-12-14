@@ -94,6 +94,15 @@
 - `crash_run` ใน NVS นับรีเซ็ตจากแครช ถ้าครบ 3 ข้าม Matter (safe mode) และล้างค่าเมื่อทำงานได้ 2 นาที
 - `drawMatterCode()`: วาด QR ด้วย `esp_qrcode_generate` บนสี่เหลี่ยมสว่าง (สแกนเนอร์ต้องการโมดูลดำบนพื้นขาว) พร้อมรหัส 11 หลัก
 
+### Google Home แบบคลาวด์ (`cloudTask`, core 0) และ `cloud/src/index.js`
+- `cloudTask` ใช้ `esp_transport_ssl` + `esp_transport_ws` ของ ESP-IDF เปิด wss ไปที่ `SENTINEL_CLOUD_HOST/hub` พร้อม `Authorization: Bearer SENTINEL_CLOUD_KEY` ตรวจใบรับรองด้วย certificate bundle
+- ส่ง `{"state":{...}}` ทุกครั้งที่ค่าเปลี่ยน (เช็กทุก 5 วิ), ส่ง `ping` ทุก 30 วิ, ถ้าไม่ได้ยินอะไรเกิน 75 วิจะต่อใหม่
+- รับ `{"id":n,"cmd":{"screen":true}}` หรือ `{"cmd":{"out":{"id":"led","on":true,"color":"#00ff00"}}}` → `cloudRun()` ทำงานใต้ล็อกเดียวกับ HTTP แล้วตอบ `{"id":n,"state":{...}}`
+- `tlsCalloc/tlsFree`: ตั้งด้วย `mbedtls_platform_set_calloc_free` ให้บล็อกตั้งแต่ 2 KB ของ mbedTLS ไปอยู่ PSRAM แรมภายในเลยพอสำหรับ Wi-Fi + Matter + TLS หลายตัวพร้อมกัน
+- `matterLoop` ส่งสีไฟให้ Matter ด้วย และตั้ง `mtSyncing` ไว้ตอนอัปเดตเอง เพราะ `onChange` ของ Matter ทำงานกับการอัปเดตของเราเองด้วย ไม่งั้นสีจะเด้งกลับ
+- Worker: ทุก request ส่งต่อไปที่ Durable Object ตัวเดียว (`Hub`) ที่ถือ WebSocket, token (เก็บเป็น SHA-256) และสถานะล่าสุด (`serializeAttachment`) ใช้ Hibernation API กับ auto-response `ping`→`pong` เลยไม่ต้องตื่นทุก 30 วิ
+- OAuth: `/oauth/authorize` รับเฉพาะ redirect ของ Google, ใส่รหัสผิด 10 ครั้งล็อก 15 นาที; `/oauth/token` ออก access token 1 ชั่วโมงกับ refresh token; DISCONNECT ลบ token ทั้งหมด
+
 ### เครือข่าย
 - `WIFI_AP_STA`: เปิด AP ของตัวเอง (192.168.4.1) และต่อ Wi-Fi บ้านไปพร้อมกัน
 - mDNS ชื่อ `sentinel.local` และประกาศ service `_sentinel._tcp` ให้แอปค้นหาเจอเอง

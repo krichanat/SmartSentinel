@@ -1,0 +1,19 @@
+# Cloudflare Worker that links the hub to Google Home (cloud-to-cloud), no Google Home hub needed.
+name = "sentinel-gh"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+# Secrets (wrangler secret put NAME):
+#   HUB_KEY        the hub's key, same as SENTINEL_CLOUD_KEY in firmware/sentinel-hub/secrets.h
+#   LINK_CODE      code typed once on the "link account" page Google Home opens
+#   CLIENT_ID      OAuth client ID given to Google in the Developer Console
+#   CLIENT_SECRET  OAuth client secret given to Google in the Developer Console

@@ -1,0 +1,418 @@
+// Smart Sentinel ↔ Google Home, cloud-to-cloud (no Google Home hub needed).
+//
+//   Google Home ──HTTPS──▶ this Worker ──▶ Durable Object "Hub" ◀──WebSocket (wss)── the hub
+//
+// - /oauth/authorize, /oauth/token: account linking. Google opens the authorize page once; the owner
+//   types LINK_CODE, Google gets an access token (1 h) and a refresh token.
+// - /smarthome: Google's SYNC / QUERY / EXECUTE / DISCONNECT intents.
+// - /hub: the hub keeps a WebSocket open here (Authorization: Bearer HUB_KEY). It sends
+//   {"state":{...}} when something changes, and answers {"id":n,"cmd":{...}} with {"id":n,"state":{...}}.
+//
+// Everything runs in one Durable Object, so the socket, tokens and last state live in one place.
+
+export default {
+  async fetch(request, env) {
+    const stub = env.HUB.get(env.HUB.idFromName("main"));
+    return stub.fetch(request);
+  },
+};
+
+const AGENT_USER = "sentinel-owner";
+const ACCESS_TTL = 3600; // seconds
+const CODE_TTL = 600_000; // ms
+const CMD_TIMEOUT = 8000; // ms
+const HUB_SILENT_MS = 90_000; // no ping for this long = offline
+
+export class Hub {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.pending = new Map(); // command id -> resolve
+    this.nextId = 1;
+    // The hub sends "ping" every 30 s; Cloudflare answers without waking this object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    try {
+      switch (url.pathname) {
+        case "/hub": return this.hubConnect(request);
+        case "/oauth/authorize": return this.authorize(request, url);
+        case "/oauth/token": return this.token(request);
+        case "/smarthome": return this.smarthome(request);
+        case "/": return text("Smart Sentinel ↔ Google Home");
+        default: return text("Not found", 404);
+      }
+    } catch (e) {
+      console.error(e);
+      return text("Server error", 500);
+    }
+  }
+
+  // ---------- hub socket ----------
+
+  hubConnect(request) {
+    if (request.headers.get("Upgrade") !== "websocket") return text("Expected WebSocket", 426);
+    if (!safeEqual(bearer(request), this.env.HUB_KEY)) return text("Unauthorized", 401);
+    for (const old of this.ctx.getWebSockets("hub")) old.close(1000, "replaced");
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, ["hub"]);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  hubSocket() {
+    const ws = this.ctx.getWebSockets("hub")[0];
+    if (!ws) return null;
+    // Last automatic ping answer, or the connect time if none yet.
+    const last = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? ws.deserializeAttachment()?.at ?? 0;
+    return Date.now() - last < HUB_SILENT_MS ? ws : null;
+  }
+
+  hubState() {
+    const ws = this.hubSocket();
+    return ws ? ws.deserializeAttachment()?.state ?? null : null;
+  }
+
+  async webSocketMessage(ws, message) {
+    let m;
+    try { m = JSON.parse(message); } catch { return; }
+    if (m.state) ws.serializeAttachment({ state: m.state, at: Date.now() });
+    if (m.id && this.pending.has(m.id)) {
+      this.pending.get(m.id)(m);
+      this.pending.delete(m.id);
+    }
+  }
+
+  async webSocketClose(ws, code) { try { ws.close(code, "closed"); } catch {} }
+  async webSocketError(ws) { try { ws.close(1011, "error"); } catch {} }
+
+  // Sends one command and waits for the hub's answer (with its new state).
+  command(cmd) {
+    const ws = this.hubSocket();
+    if (!ws) return Promise.resolve(null);
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this.pending.delete(id); resolve(null); }, CMD_TIMEOUT);
+      this.pending.set(id, (m) => { clearTimeout(timer); resolve(m); });
+      ws.send(JSON.stringify({ id, cmd }));
+    });
+  }
+
+  // ---------- OAuth (account linking) ----------
+
+  async authorize(request, url) {
+    const q = request.method === "POST" ? Object.fromEntries(await request.formData()) : Object.fromEntries(url.searchParams);
+    const { client_id, redirect_uri = "", state = "", response_type } = q;
+    const googleRedirect = /^https:\/\/oauth-redirect(-sandbox)?\.googleusercontent\.com\/r\/[\w-]+$/.test(redirect_uri);
+    if (!safeEqual(client_id, this.env.CLIENT_ID) || response_type !== "code" || !googleRedirect)
+      return text("Bad request", 400);
+
+    let error = "";
+    if (request.method === "POST") {
+      const lock = (await this.ctx.storage.get("lock")) ?? { fails: 0, until: 0 };
+      if (Date.now() < lock.until) {
+        error = "Too many tries. Wait 15 minutes. / ลองผิดหลายครั้งเกินไป รอ 15 นาที";
+      } else if (safeEqual((q.link_code ?? "").trim(), this.env.LINK_CODE)) {
+        await this.ctx.storage.delete("lock");
+        const code = randomToken();
+        await this.ctx.storage.put("code:" + (await sha256(code)), { exp: Date.now() + CODE_TTL, redirect_uri });
+        const to = new URL(redirect_uri);
+        to.searchParams.set("code", code);
+        to.searchParams.set("state", state);
+        return Response.redirect(to.toString(), 302);
+      } else {
+        lock.fails++;
+        if (lock.fails >= 10) { lock.fails = 0; lock.until = Date.now() + 15 * 60_000; }
+        await this.ctx.storage.put("lock", lock);
+        error = "Wrong code. / รหัสไม่ถูกต้อง";
+      }
+    }
+    return html(linkPage({ client_id, redirect_uri, state, response_type, error }));
+  }
+
+  async token(request) {
+    if (request.method !== "POST") return text("Method not allowed", 405);
+    const f = Object.fromEntries(await request.formData());
+    let { client_id, client_secret } = f;
+    const basic = request.headers.get("Authorization");
+    if (basic?.startsWith("Basic ")) [client_id, client_secret] = atob(basic.slice(6)).split(":");
+    if (!safeEqual(client_id, this.env.CLIENT_ID) || !safeEqual(client_secret, this.env.CLIENT_SECRET))
+      return json({ error: "invalid_client" }, 401);
+
+    if (f.grant_type === "authorization_code") {
+      const key = "code:" + (await sha256(f.code ?? ""));
+      const saved = await this.ctx.storage.get(key);
+      await this.ctx.storage.delete(key); // single use
+      if (!saved || saved.exp < Date.now() || saved.redirect_uri !== f.redirect_uri) return json({ error: "invalid_grant" }, 400);
+      const refresh = randomToken();
+      await this.ctx.storage.put("rt:" + (await sha256(refresh)), { at: Date.now() });
+      return json({ token_type: "Bearer", access_token: await this.newAccess(), refresh_token: refresh, expires_in: ACCESS_TTL });
+    }
+    if (f.grant_type === "refresh_token") {
+      if (!(await this.ctx.storage.get("rt:" + (await sha256(f.refresh_token ?? ""))))) return json({ error: "invalid_grant" }, 400);
+      return json({ token_type: "Bearer", access_token: await this.newAccess(), expires_in: ACCESS_TTL });
+    }
+    return json({ error: "unsupported_grant_type" }, 400);
+  }
+
+  async newAccess() {
+    const t = randomToken();
+    await this.ctx.storage.put("at:" + (await sha256(t)), { exp: Date.now() + ACCESS_TTL * 1000 });
+    // Drop expired access tokens now and then.
+    if (Math.random() < 0.1) {
+      const all = await this.ctx.storage.list({ prefix: "at:" });
+      const old = [...all].filter(([, v]) => v.exp < Date.now()).map(([k]) => k);
+      if (old.length) await this.ctx.storage.delete(old);
+    }
+    return t;
+  }
+
+  async validAccess(request) {
+    const t = bearer(request);
+    if (!t) return false;
+    const saved = await this.ctx.storage.get("at:" + (await sha256(t)));
+    return !!saved && saved.exp > Date.now();
+  }
+
+  // ---------- Google smart home intents ----------
+
+  async smarthome(request) {
+    if (request.method !== "POST") return text("Method not allowed", 405);
+    if (!(await this.validAccess(request))) return json({ error: "invalid_token" }, 401);
+    const body = await request.json();
+    const input = body.inputs?.[0] ?? {};
+    const requestId = body.requestId;
+    switch (input.intent) {
+      case "action.devices.SYNC":
+        return json({ requestId, payload: { agentUserId: AGENT_USER, devices: syncDevices(this.hubState()) } });
+      case "action.devices.QUERY": {
+        const s = this.hubState();
+        const devices = {};
+        for (const { id } of input.payload.devices) devices[id] = queryDevice(id, s);
+        return json({ requestId, payload: { devices } });
+      }
+      case "action.devices.EXECUTE":
+        return json({ requestId, payload: { commands: await this.execute(input.payload.commands) } });
+      case "action.devices.DISCONNECT": {
+        // Unlinked in Google Home: forget every token.
+        const keys = [...(await this.ctx.storage.list({ prefix: "rt:" })).keys(), ...(await this.ctx.storage.list({ prefix: "at:" })).keys()];
+        if (keys.length) await this.ctx.storage.delete(keys);
+        return json({});
+      }
+      default:
+        return json({ requestId, payload: { errorCode: "notSupported" } });
+    }
+  }
+
+  async execute(commands) {
+    const results = [];
+    for (const { devices, execution } of commands) {
+      for (const { id } of devices) {
+        let reply = null;
+        for (const ex of execution) {
+          const cmd = toHubCommand(id, ex);
+          if (!cmd) { results.push({ ids: [id], status: "ERROR", errorCode: "functionNotSupported" }); reply = undefined; break; }
+          reply = await this.command(cmd);
+          if (!reply) break;
+        }
+        if (reply === undefined) continue;
+        if (!reply) results.push({ ids: [id], status: "OFFLINE", errorCode: "deviceOffline" });
+        else if (reply.error) results.push({ ids: [id], status: "ERROR", errorCode: reply.error === "camera_offline" ? "deviceOffline" : "hardError" });
+        else {
+          const { status, online, ...states } = queryDevice(id, reply.state);
+          results.push({ ids: [id], status: "SUCCESS", states: { online: true, ...states } });
+        }
+      }
+    }
+    return results;
+  }
+}
+
+// ---------- device model ----------
+
+const INFO = { manufacturer: "Smart Sentinel", model: "Sentinel Hub", hwVersion: "ESP32-S3" };
+
+function syncDevices(s) {
+  const sw = s?.fw ?? "1.0.0";
+  const info = { ...INFO, swVersion: sw };
+  const devices = [
+    {
+      id: "climate",
+      type: "action.devices.types.SENSOR",
+      traits: ["action.devices.traits.TemperatureControl", "action.devices.traits.HumiditySetting"],
+      name: { name: "Desk climate", nicknames: ["อุณหภูมิห้อง", "Sentinel"] },
+      willReportState: false,
+      attributes: {
+        queryOnlyTemperatureControl: true,
+        temperatureUnitForUX: "C",
+        temperatureRange: { minThresholdCelsius: -20, maxThresholdCelsius: 60 },
+        queryOnlyHumiditySetting: true,
+      },
+      deviceInfo: info,
+    },
+    {
+      id: "outdoor",
+      type: "action.devices.types.SENSOR",
+      traits: ["action.devices.traits.SensorState", "action.devices.traits.TemperatureControl", "action.devices.traits.HumiditySetting"],
+      name: { name: "Outdoor air", nicknames: ["อากาศนอกบ้าน", "ฝุ่น PM2.5"] },
+      willReportState: false,
+      attributes: {
+        sensorStatesSupported: [
+          { name: "PM2.5", numericCapabilities: { rawValueUnit: "MICROGRAMS_PER_CUBIC_METER" } },
+          { name: "AirQuality", descriptiveCapabilities: { availableStates: ["good", "moderate", "unhealthy for sensitive groups", "unhealthy"] } },
+        ],
+        queryOnlyTemperatureControl: true,
+        temperatureUnitForUX: "C",
+        temperatureRange: { minThresholdCelsius: -20, maxThresholdCelsius: 60 },
+        queryOnlyHumiditySetting: true,
+      },
+      deviceInfo: info,
+    },
+    {
+      id: "screen",
+      type: "action.devices.types.SWITCH",
+      traits: ["action.devices.traits.OnOff"],
+      name: { name: "Sentinel screen", nicknames: ["จอ Sentinel"] },
+      willReportState: false,
+      deviceInfo: info,
+    },
+    {
+      id: "led",
+      type: "action.devices.types.LIGHT",
+      traits: ["action.devices.traits.OnOff", "action.devices.traits.ColorSetting"],
+      name: { name: "Sentinel light", nicknames: ["ไฟ Sentinel"] },
+      willReportState: false,
+      attributes: { colorModel: "rgb" },
+      deviceInfo: info,
+    },
+  ];
+  for (const o of s?.outs ?? []) {
+    if (o.id === "led") continue;
+    devices.push({
+      id: o.id,
+      type: "action.devices.types.SWITCH",
+      traits: ["action.devices.traits.OnOff"],
+      name: { name: o.name },
+      willReportState: false,
+      deviceInfo: info,
+    });
+  }
+  return devices;
+}
+
+// Thai PCD PM2.5 bands, mapped to Google's air-quality words.
+function airQuality(pm) {
+  if (pm <= 25) return "good";
+  if (pm <= 37.5) return "moderate";
+  if (pm <= 75) return "unhealthy for sensitive groups";
+  return "unhealthy";
+}
+
+function queryDevice(id, s) {
+  if (!s) return { online: false, status: "OFFLINE", errorCode: "deviceOffline" };
+  const ok = { online: true, status: "SUCCESS" };
+  const out = (oid) => s.outs?.find((o) => o.id === oid);
+  switch (id) {
+    case "climate":
+      return {
+        ...ok,
+        ...(s.t != null && { temperatureAmbientCelsius: round1(s.t), temperatureSetpointCelsius: round1(s.t) }),
+        ...(s.h != null && { humidityAmbientPercent: Math.round(s.h) }),
+      };
+    case "outdoor":
+      return {
+        ...ok,
+        ...(s.pm != null && {
+          currentSensorStateData: [
+            { name: "PM2.5", rawValue: round1(s.pm) },
+            { name: "AirQuality", currentSensorState: airQuality(s.pm) },
+          ],
+        }),
+        ...(s.ot != null && { temperatureAmbientCelsius: round1(s.ot), temperatureSetpointCelsius: round1(s.ot) }),
+        ...(s.oh != null && { humidityAmbientPercent: Math.round(s.oh) }),
+      };
+    case "screen":
+      return { ...ok, on: !!s.screen };
+    case "led": {
+      const o = out("led");
+      return o ? { ...ok, on: !!o.on, color: { spectrumRgb: o.rgb ?? 0xffffff } } : { online: false, status: "ERROR", errorCode: "deviceNotFound" };
+    }
+    default: {
+      const o = out(id);
+      return o ? { ...ok, on: !!o.on } : { online: false, status: "ERROR", errorCode: "deviceNotFound" };
+    }
+  }
+}
+
+function toHubCommand(id, { command, params }) {
+  if (command === "action.devices.commands.OnOff") {
+    if (id === "screen") return { screen: !!params.on };
+    if (id === "climate" || id === "outdoor") return null;
+    return { out: { id, on: !!params.on } };
+  }
+  if (command === "action.devices.commands.ColorAbsolute" && id === "led" && params.color?.spectrumRGB != null)
+    return { out: { id, on: true, color: "#" + params.color.spectrumRGB.toString(16).padStart(6, "0") } };
+  return null;
+}
+
+// ---------- helpers ----------
+
+const round1 = (v) => Math.round(v * 10) / 10;
+const text = (t, status = 200) => new Response(t, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+const html = (h) => new Response(h, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY" } });
+
+function bearer(request) {
+  const a = request.headers.get("Authorization") ?? "";
+  return a.startsWith("Bearer ") ? a.slice(7) : "";
+}
+
+function randomToken() {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(s) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// Constant-time string compare (both sides hashed so lengths match).
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !b) return false;
+  const enc = new TextEncoder();
+  const x = enc.encode(a), y = enc.encode(b);
+  if (x.length !== y.length) return false;
+  return crypto.subtle.timingSafeEqual(x, y);
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function linkPage({ client_id, redirect_uri, state, response_type, error }) {
+  const hidden = { client_id, redirect_uri, state, response_type };
+  return `<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Sentinel</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+  main { width: min(360px, 90vw); }
+  h1 { font-size: 1.5rem; font-weight: 500; margin: 0 0 .5rem; }
+  p { opacity: .8; line-height: 1.5; margin: 0 0 1.5rem; }
+  input { box-sizing: border-box; width: 100%; font-size: 1.25rem; padding: 1rem; border-radius: 4px; border: 1px solid GrayText; letter-spacing: .1em; }
+  button { margin-top: 1.5rem; width: 100%; height: 48px; border: 0; border-radius: 24px; font-size: 1rem; font-weight: 500; background: #3f5f90; color: #fff; }
+  .err { color: #ba1a1a; margin-top: .75rem; }
+</style></head>
+<body><main>
+  <h1>Smart Sentinel</h1>
+  <p>ใส่รหัสเชื่อมบัญชีเพื่อให้ Google Home ใช้ตัวหลักได้<br>Enter the link code to let Google Home use the hub.</p>
+  <form method="post">
+    ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v ?? "")}">`).join("")}
+    <input name="link_code" autocomplete="one-time-code" autocapitalize="characters" required autofocus aria-label="Link code / รหัสเชื่อมบัญชี" placeholder="Link code">
+    ${error ? `<div class="err">${esc(error)}</div>` : ""}
+    <button type="submit">เชื่อมบัญชี / Link</button>
+  </form>
+</main></body></html>`;
+}

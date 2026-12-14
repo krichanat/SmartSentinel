@@ -39,7 +39,17 @@
 #include <Matter.h>
 #include <qrcode.h>
 #include <app/server/Server.h>
+#include <esp_transport.h>
+#include <esp_transport_ssl.h>
+#include <esp_transport_ws.h>
+#include <esp_crt_bundle.h>
+#include <mbedtls/platform.h>
 #include "secrets.h"
+#ifndef SENTINEL_CLOUD_HOST
+#define SENTINEL_CLOUD_HOST ""  // Google Home cloud link (cloud/ Worker); empty = off
+#define SENTINEL_CLOUD_KEY ""
+#endif
+static volatile bool cloudUp = false;  // WebSocket to the Google Home Worker is open
 
 static const char *FW_VERSION = "1.0.0";
 
@@ -318,6 +328,7 @@ static volatile int8_t mtScreenReq = -1;  // set by the Matter task, done in loo
 static volatile bool mtLedReq = false;
 static volatile bool mtLedOn = false;
 static espHsvColor_t mtLedHsv = {0, 0, 0};
+static volatile bool mtSyncing = false;  // our own updates to Matter also fire onChange: ignore those
 static bool autoBright = true;
 static uint8_t manualBright = 200; // 1..255, used when auto is off or not calibrated
 static uint8_t curBright = 0;
@@ -1611,6 +1622,7 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["uptime"] = millis() / 1000;
   d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
   d["heap"] = ESP.getFreeHeap();
+  d["cloud"] = !SENTINEL_CLOUD_HOST[0] ? "off" : cloudUp ? "up" : "down";
   d["matter"] = matterUp ? (Matter.isDeviceCommissioned() ? "home" : "ready") : crashRun >= 3 ? "safe_mode" : "off";
   return sendJson(req, d);
 }
@@ -2377,6 +2389,7 @@ static void matterStart() {
   Output &led = outputs[0];
   mtLed.begin(led.on, espRgbColorToHsvColor({led.r, led.g, led.b}));
   mtLed.onChange([](bool on, espHsvColor_t hsv) {
+    if (mtSyncing) return true;
     mtLedOn = on;
     mtLedHsv = hsv;
     mtLedReq = true;
@@ -2424,15 +2437,25 @@ static void matterLoop() {
   }
   if (crashRun && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }  // stable: clear the count
   bool screen, ledOn;
+  espRgbColor_t ledRgb;
   float t, h;
   {
     Guard g;
     screen = screenOn && fadeDir != -1 && morphDir != -1;
     ledOn = outputs[0].on;
+    ledRgb = {outputs[0].r, outputs[0].g, outputs[0].b};
     t = temperature; h = humidity;
   }
   if (mtScreen.getOnOff() != screen) mtScreen.setOnOff(screen);
-  if (mtLed.getOnOff() != ledOn) mtLed.setOnOff(ledOn);
+  // Changes made in the app or through the cloud link: tell Matter, colour first (HSV round trips are off by a few).
+  espRgbColor_t m = mtLed.getColorRGB();
+  bool colorOff = abs(m.r - ledRgb.r) > 4 || abs(m.g - ledRgb.g) > 4 || abs(m.b - ledRgb.b) > 4;
+  if (colorOff || mtLed.getOnOff() != ledOn) {
+    mtSyncing = true;
+    if (colorOff) mtLed.setColorRGB(ledRgb);
+    if (mtLed.getOnOff() != ledOn) mtLed.setOnOff(ledOn);
+    mtSyncing = false;
+  }
   static float sentT = NAN, sentH = NAN;
   if (!isnan(t) && !(fabsf(t - sentT) < 0.05f)) { mtTemp.setTemperature(t); sentT = t; }
   if (!isnan(h) && !(fabsf(h - sentH) < 0.5f)) { mtHum.setHumidity(h); sentH = h; }
@@ -2443,6 +2466,131 @@ static void matterLoop() {
   if (was && !now) { Serial.println("[matter] removed from home, restarting"); histSaveNow = true; delay(1500); ESP.restart(); }
   was = now;
 }
+
+// ---------- Google Home cloud link (core 0) ----------
+// Keeps a WebSocket (wss) open to the Cloudflare Worker in cloud/. Google Home talks to the Worker; the
+// Worker sends {"id":n,"cmd":{...}} here and gets {"id":n,"state":{...}} back. The hub also sends
+// {"state":{...}} when something changes, and "ping" every 30 s so the Worker knows it is online.
+// The connection is outgoing, so no port forwarding and no certificate on the hub are needed.
+static void cloudFillState(JsonDocument &d) {
+  Guard g;
+  JsonObject s = d["state"].to<JsonObject>();
+  s["fw"] = FW_VERSION;
+  if (!isnan(temperature)) s["t"] = roundf(temperature * 10) / 10;
+  if (!isnan(humidity)) s["h"] = roundf(humidity);
+  if (wxFresh()) { s["ot"] = roundf(wxTemp * 10) / 10; if (!isnan(wxRh)) s["oh"] = roundf(wxRh); }
+  if (aqFresh()) s["pm"] = roundf(aqPm25 * 10) / 10;
+  s["screen"] = screenOn && fadeDir != -1 && morphDir != -1;
+  JsonArray outs = s["outs"].to<JsonArray>();
+  for (auto &o : outputs) {
+    JsonObject x = outs.add<JsonObject>();
+    x["id"] = o.id; x["name"] = o.name; x["on"] = o.on;
+    if (o.pin < 0) x["rgb"] = ((uint32_t)o.r << 16) | (o.g << 8) | o.b;
+  }
+}
+
+// Runs one command from Google Home. Returns an error code, or nullptr when it worked.
+static const char *cloudRun(JsonVariantConst cmd) {
+  if (!cmd["screen"].isNull()) {
+    Guard g;
+    if (cmd["screen"].as<bool>()) { wakeSrc = "google"; wakeScreen(); } else sleepScreen();
+    return nullptr;
+  }
+  JsonVariantConst o = cmd["out"];
+  if (!o.isNull()) {
+    Guard g;
+    Output *p = findOutput(o["id"] | "");
+    if (!p) return "unknown_output";
+    if (!o["on"].isNull()) p->on = o["on"];
+    const char *color = o["color"] | "";
+    if (p->pin < 0 && strlen(color) == 7 && color[0] == '#') {
+      uint32_t v = strtoul(color + 1, nullptr, 16);
+      p->r = v >> 16; p->g = v >> 8; p->b = v;
+    }
+    applyOutput(*p);
+    saveOutputs();
+    return nullptr;
+  }
+  return "unknown_command";
+}
+
+static bool cloudSend(esp_transport_handle_t ws, const String &s) {
+  return esp_transport_ws_send_raw(ws, (ws_transport_opcodes_t)(WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN), s.c_str(), s.length(), 5000) >= 0;
+}
+
+static void cloudTask(void *) {
+  static char buf[1024];
+  uint32_t backoff = 5000;
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) { vTaskDelay(pdMS_TO_TICKS(2000)); continue; }  // TLS needs the clock
+    esp_transport_handle_t ssl = esp_transport_ssl_init();
+    esp_transport_ssl_crt_bundle_attach(ssl, esp_crt_bundle_attach);
+    esp_transport_handle_t ws = esp_transport_ws_init(ssl);
+    esp_transport_ws_set_path(ws, "/hub");
+    String hdr = String("Authorization: Bearer ") + SENTINEL_CLOUD_KEY + "\r\n";
+    esp_transport_ws_set_headers(ws, hdr.c_str());
+    if (esp_transport_connect(ws, SENTINEL_CLOUD_HOST, 443, 15000) >= 0) {
+      Serial.println("[cloud] connected");
+      cloudUp = true;
+      backoff = 5000;
+      String last;
+      uint32_t stateAt = 0, pingAt = millis(), heardAt = millis();
+      for (;;) {
+        int n = esp_transport_read(ws, buf, sizeof(buf) - 1, 500);
+        if (n < 0) break;
+        if (n > 0) {
+          heardAt = millis();
+          ws_transport_opcodes_t op = esp_transport_ws_get_read_opcode(ws);
+          if (op == WS_TRANSPORT_OPCODES_CLOSE) break;
+          if (op == WS_TRANSPORT_OPCODES_TEXT && strncmp(buf, "pong", n)) {
+            buf[n] = 0;
+            JsonDocument in;
+            if (!deserializeJson(in, buf) && in["id"].is<int>()) {
+              const char *err = cloudRun(in["cmd"]);
+              JsonDocument out;
+              out["id"] = in["id"];
+              if (err) out["error"] = err;
+              cloudFillState(out);
+              String s;
+              serializeJson(out, s);
+              if (!cloudSend(ws, s)) break;
+            }
+          }
+        }
+        uint32_t now = millis();
+        if (now - pingAt >= 30000) { pingAt = now; if (!cloudSend(ws, "ping")) break; }
+        if (now - heardAt > 75000) { Serial.println("[cloud] no answer, reconnecting"); break; }
+        if (now - stateAt >= 5000) {  // send the state when it changed, at most every 5 s
+          stateAt = now;
+          JsonDocument d;
+          cloudFillState(d);
+          String s;
+          serializeJson(d, s);
+          if (s != last) { if (!cloudSend(ws, s)) break; last = s; }
+        }
+      }
+      cloudUp = false;
+      Serial.println("[cloud] disconnected");
+    } else {
+      Serial.println("[cloud] connect failed");
+    }
+    esp_transport_close(ws);
+    esp_transport_destroy(ws);
+    esp_transport_destroy(ssl);
+    vTaskDelay(pdMS_TO_TICKS(backoff));
+    backoff = min<uint32_t>(backoff * 2, 300000);
+  }
+}
+
+// mbedTLS puts its 16 KB record buffers in internal RAM by default. Big blocks go to PSRAM instead,
+// so the cloud link, HTTPS server and weather fetches leave internal RAM for Wi-Fi and Matter.
+static void *tlsCalloc(size_t n, size_t size) {
+  void *p = n * size >= 2048 ? heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM) : nullptr;
+  if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_DEFAULT);
+  return p;
+}
+static void tlsFree(void *p) { heap_caps_free(p); }
 
 // ---------- camera watch task (core 0) ----------
 // Asks the camera for its status every 5 s. A slow or missing camera can take seconds to time out,
@@ -2474,6 +2622,7 @@ void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
   stateLock = xSemaphoreCreateRecursiveMutex();
+  mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);  // before anything uses TLS
   delay(300);
   Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
 
@@ -2572,6 +2721,7 @@ void setup() {
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(camWatchTask, "cam_watch", 6144, nullptr, 2, nullptr, 0);
   xTaskCreatePinnedToCore(historyTask, "history", 6144, nullptr, 1, nullptr, 0);
+  if (SENTINEL_CLOUD_HOST[0]) xTaskCreatePinnedToCore(cloudTask, "cloud", 10240, nullptr, 2, nullptr, 0);
   oled.setBusClock(800000);  // a full frame in ~13 ms instead of ~25 ms
 
   MDNS.begin("sentinel");
