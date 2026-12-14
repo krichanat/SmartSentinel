@@ -614,6 +614,9 @@ static uint32_t holdBeganAt = 0;                   // start of the current hold,
 static volatile uint32_t appHoldAt = 0;            // last hold message from the app, 0 = released
 static bool lightHeld = false;                     // a finger is on the light sensor, counted as a hold
 static bool lightMute = false;                     // ignore the sensor until the finger is lifted (after suspend)
+// Until then a jump in the light reading is the room light changing (a lamp was just switched from the
+// hub), not a finger: the room level follows it and no tap or hold is counted.
+static uint32_t lightQuietUntil = 0;
 static bool bootIgnore = false;                    // ignore BOOT until it is let go (it just woke the hub)
 static void powerTap();
 static bool holdNeedRelease = false;  // a hold just closed a menu: let go before a hold can open the power menu
@@ -1172,6 +1175,7 @@ static void ghomeToggle() {
   cmdWaiting = true;  // the app picks it up from /api/state and reports with {done}
   cmdStatus = CS_PENDING;
   ghPend = ghSel;
+  lightQuietUntil = millis() + CMD_TIMEOUT_MS + 3000;  // shortened when the app answers
   uiEvt("gtoggle %d %d", ghSel, on);
 }
 
@@ -2783,6 +2787,8 @@ static esp_err_t ghomeHandler(httpd_req_t *req) {
     cmdDoneAt = millis();
     uiDirty = true;
     for (int i = 0; i < ghomeCount; i++) if (ok && !strcmp(ghome[i].id, cmdDevId)) ghome[i].on = cmdDevOn;
+    // A lamp may change a moment after Google Home says it is done.
+    lightQuietUntil = millis() + 3000;
   }
   JsonDocument d(&psJson);
   d["ok"] = true;
@@ -4231,7 +4237,11 @@ void loop() {
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
     bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
-    if (lightMute && c) { lightHeld = false; }  // the finger that woke the hub from suspend: not a gesture
+    if ((int32_t)(lightQuietUntil - now) > 0) {  // a switched lamp, not a finger
+      if (c) { lightAvg = raw; }
+      covered = false; holdFired = false; tapCount = 0; lightHeld = false;
+    }
+    else if (lightMute && c) { lightHeld = false; }  // the finger that woke the hub from suspend: not a gesture
     else {
     lightMute = false;
     // A hold must outlast the power menu's timings before it counts as a room-light change.
