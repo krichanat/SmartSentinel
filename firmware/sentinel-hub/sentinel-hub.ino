@@ -90,6 +90,10 @@ struct Thresholds {
 static float temperature = NAN, humidity = NAN;
 static uint32_t sensorReadAt = 0;
 static int sensorFails = 0;
+// Raw readings for the developer page (7 taps, then 2 to confirm).
+static uint8_t dhtRaw[5];
+static int tofRawMm = -1, tofSt = 0, lightRaw = 0;
+static float tofSig = 0, tofAmb = 0;
 
 enum AlertBits : uint8_t { A_TEMP_HIGH = 1, A_TEMP_LOW = 2, A_HUM_HIGH = 4, A_HUM_LOW = 8, A_SENSOR = 16, A_CAMERA = 32 };
 static uint8_t activeAlerts = 0;
@@ -163,6 +167,7 @@ static bool dhtFinish(float &t, float &h) {
     if (high < 0) { dhtStage = 60 + i; return false; }
     if (high > 45) d[i / 8] |= 0x80 >> (i % 8);
   }
+  memcpy(dhtRaw, d, 5);
   if (((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4]) { dhtStage = 100; return false; }
   h = d[0] + d[1] * 0.1f;
   t = (d[2] & 0x7F) + d[3] * 0.1f;
@@ -377,7 +382,8 @@ static void nextPage();
 // Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
 // Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
 // Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = -5, 2 taps = save and back to the list.
-enum UiMode { UI_PAGES, UI_MENU, UI_EDIT };
+enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV };
+
 static UiMode uiMode = UI_PAGES;
 static int menuIndex = 0;
 enum ItemKind { K_BOOL, K_NUM, K_EXIT };
@@ -464,6 +470,7 @@ static void menuValueText(int i, char *out, size_t n) {
 
 static void menuExit() {
   if (uiMode == UI_EDIT) menuSave(menuIndex);
+  uiDirty = true;
   uiMode = UI_PAGES;
   pageAt = millis();
 }
@@ -483,6 +490,10 @@ static void onTaps(int n) {
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
   wakeScreen();                                  // restarts the sleep countdown
   Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
+  if (n == 7) { if (uiMode == UI_EDIT) menuSave(menuIndex); uiMode = UI_DEVASK; return; }  // developer mode?
+  if (n > 3) return;                                                                     // 4-6 taps: nothing
+  if (uiMode == UI_DEVASK) { uiMode = n == 2 ? UI_DEV : UI_PAGES; pageAt = millis(); return; }
+  if (uiMode == UI_DEV) { if (n == 1) { uiMode = UI_PAGES; pageAt = millis(); } return; }
   if (uiMode == UI_PAGES) {
     if (n == 1) nextPage();
     else if (n == 2) goAod();
@@ -508,15 +519,50 @@ static void onHold(bool first) {
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
   if (uiMode == UI_EDIT) menuSet(menuIndex, menuGet(menuIndex) + 1);  // +1 every 0.5 s = 2 per second
-  else if (uiMode == UI_MENU && first) menuExit();
+  else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK) && first) menuExit();
 }
 
 static void userPress() { wakeSrc = "boot"; onTaps(1); }
 
 static void drawHeader(const char *title);
 
+static void drawDev() {
+  char l[40];
+  oled.clearBuffer();
+  if (uiMode == UI_DEVASK) {
+    drawHeader("Developer mode?");
+    oled.setFont(u8g2_font_6x12_tr);
+    oled.drawStr(0, 32, "Show raw sensor data");
+    oled.drawStr(0, 48, "2 taps: enter");
+    oled.drawStr(0, 60, "1 tap:  cancel");
+    oled.sendBuffer();
+    return;
+  }
+  oled.setFont(u8g2_font_5x8_tf);
+  int y = 7;
+  auto line = [&](const char *t) { oled.drawStr(0, y, t); y += 8; };
+  snprintf(l, sizeof(l), "DEV up%lus loop%lums %.0fC", (unsigned long)(millis() / 1000), (unsigned long)max(loopMaxShown, loopMaxMs), temperatureRead());
+  line(l);
+  snprintf(l, sizeof(l), "DHT %02X %02X %02X %02X %02X st%d f%d", dhtRaw[0], dhtRaw[1], dhtRaw[2], dhtRaw[3], dhtRaw[4], dhtStage, sensorFails);
+  line(l);
+  snprintf(l, sizeof(l), "    %.1fC %.0f%% age%lus", temperature, humidity, (unsigned long)((millis() - sensorReadAt) / 1000));
+  line(l);
+  snprintf(l, sizeof(l), "ToF %dmm st%d sig%.2f", tofRawMm, tofSt, tofSig);
+  line(l);
+  snprintf(l, sizeof(l), "    amb%.2f near%dmm %s", tofAmb, wakeMm, tofOk ? "ok" : "none");
+  line(l);
+  snprintf(l, sizeof(l), "LDR %d avg%d b%u/%u", lightRaw, (int)lightAvg, curBright, manualBright);
+  line(l);
+  snprintf(l, sizeof(l), "WiFi %ddBm ch%d cam%d", WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, WiFi.channel(), camOnline);
+  line(l);
+  snprintf(l, sizeof(l), "heap%uk psram%uk", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getFreePsram() / 1024));
+  line(l);
+  oled.sendBuffer();
+}
+
 static void drawMenu() {
   char v[16];
+  if (uiMode == UI_DEVASK || uiMode == UI_DEV) { drawDev(); return; }
   oled.clearBuffer();
   if (uiMode == UI_EDIT) {
     const MenuItem &m = MENU[menuIndex];
@@ -2147,7 +2193,13 @@ void loop() {
     Wire.setClock(400000);  // the distance sensor is a 400 kHz device; the OLED runs at 800 kHz
     if (tofDev.readReg(0x13) & 0x07) {  // a new reading is ready
       int mm = tofDev.readRangeContinuousMillimeters();
-      bool valid = !tofDev.timeoutOccurred() && ((tofDev.readReg(0x14) >> 3) & 0x0F) == 11 && mm < 8000;
+      uint8_t st = (tofDev.readReg(0x14) >> 3) & 0x0F;
+      bool valid = !tofDev.timeoutOccurred() && st == 11 && mm < 8000;
+      if (uiMode == UI_DEV) {
+        tofRawMm = mm; tofSt = st;
+        tofSig = tofDev.readReg16Bit(0x14 + 6) / 128.0f;
+        tofAmb = tofDev.readReg16Bit(0x14 + 8) / 128.0f;
+      }
       tofMm = valid ? mm : -1;
       // Weak echoes (signal under 0.5 MCPS) give phantom short ranges now and then with nothing there;
       // a hand 10 cm away returns several MCPS.
@@ -2182,7 +2234,7 @@ void loop() {
   // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
   static uint32_t lastLight = 0, lastBright = 0;
   // Light-sensor gestures, sampled every 20 ms. A finger on the sensor makes the reading jump far
-  // from the room level (lightAvg). Under 0.7 s it is a tap (taps under 0.35 s apart are counted together; a third tap acts at once);
+  // from the room level (lightAvg). Under 0.7 s it is a tap (taps under 0.35 s apart are counted together, up to 7);
   // longer is a hold. Readings while covered do not move lightAvg, and a change that lasts longer than
   // 3 s (room light switched; 60 s while editing a value) becomes the new room level.
   static bool covered = false, holdFired = false;
@@ -2191,6 +2243,7 @@ void loop() {
   if (now - lastLight >= 20) {
     lastLight = now;
     int raw = analogRead(PIN_LIGHT);
+    lightRaw = raw;
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
     bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
@@ -2207,7 +2260,7 @@ void loop() {
       else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
     }
     if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
-    if (tapCount && !covered && (tapCount >= 3 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 3)); tapCount = 0; }
+    if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;
@@ -2244,7 +2297,7 @@ void loop() {
       curBright = want;
       oled.setContrast(want);
     }
-    if (screenOn && sleepSeconds && previewBright < 0 && !pairingActive() && staConfigured &&
+    if (screenOn && sleepSeconds && previewBright < 0 && !pairingActive() && staConfigured && uiMode != UI_DEV &&
         (int32_t)(millis() - screenWakeAt) > (int32_t)(sleepSeconds * 1000UL)) sleepScreen();  // screenWakeAt can be newer than `now`
   }
 
