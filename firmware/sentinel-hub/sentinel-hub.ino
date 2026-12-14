@@ -928,7 +928,10 @@ static void powerTap() {
 // A hand counts at the ToF after 0.8 s in front of it: tapping the light sensor next to it passes by quicker.
 static bool tofHand() { return tofOk && tofNear && millis() - tofNearSince >= 800; }
 
-static void powerTick(uint32_t now) {
+static void powerTick(uint32_t) {
+  // Its own clock: a tap earlier in this loop pass may have stamped pwInputAt after loop()'s `now`, and
+  // now - pwInputAt would then wrap to ~49 days, closing the menu as "idle" on every tap.
+  uint32_t now = millis();
   bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
   if (!held) holdBeganAt = 0;
   if (uiMode == UI_PAGES) {
