@@ -351,7 +351,11 @@ static void takeModel() {
   const char *name = VOICE_WORDS[word].id;
   wn = esp_wn_handle_from_name(name);
   stage = 13;
+  // WakeNet makes many small allocations, which would all land in internal RAM (only blocks of 4 KB and
+  // up go to PSRAM by default). Send them to PSRAM while it is created.
+  heap_caps_malloc_extmem_enable(16);
   if (wn) wnData = wn->create(name, DET_MODE_95);
+  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   stage = 14;
   if (wnBuf) free(wnBuf);
   wnBuf = buf;

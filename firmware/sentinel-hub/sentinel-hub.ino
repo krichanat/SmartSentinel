@@ -3109,7 +3109,7 @@ static void cloudTask(void *) {
 // mbedTLS puts its 16 KB record buffers in internal RAM by default. Big blocks go to PSRAM instead,
 // so the cloud link, HTTPS server and weather fetches leave internal RAM for Wi-Fi and Matter.
 static void *tlsCalloc(size_t n, size_t size) {
-  void *p = n * size >= 2048 ? heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM) : nullptr;
+  void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM);  // every size: internal RAM is short since the voice code
   if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!p) p = heap_caps_calloc(n, size, MALLOC_CAP_DEFAULT);
   return p;
