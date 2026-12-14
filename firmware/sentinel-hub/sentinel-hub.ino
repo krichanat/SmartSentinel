@@ -2104,10 +2104,11 @@ static esp_err_t pairHandler(httpd_req_t *req) {
 
 // Voice settings and status, also part of /api/state as "voice".
 static void fillVoice(JsonObject v) {
+  v["present"] = (bool)SENTINEL_VOICE;  // false: no mic fitted, the app hides the voice settings
+  if (!SENTINEL_VOICE) return;
   VoiceCfg c = voiceConfig();
   VoiceStatus st;
   voiceStatus(st);
-  v["present"] = (bool)SENTINEL_VOICE;  // false: no mic fitted, the app hides the voice settings
   v["cmd"] = c.cmd; v["commands"] = st.commands; v["listening"] = st.listening;
   {
     char *list = (char *)ps_malloc(2048);

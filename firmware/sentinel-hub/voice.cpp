@@ -106,7 +106,7 @@ static const char *SAMPLE_FILE = "/vsamp.bin";
 
 static Preferences vp;
 static VoiceCfg cfg;
-static SemaphoreHandle_t lock;                 // cfg, samples
+static SemaphoreHandle_t lock = xSemaphoreCreateMutex();  // cfg, samples; made at start-up, so the voice API works even when voiceBegin() never runs (no mic)
 static QueueHandle_t events;
 
 static adc_continuous_handle_t adcH = nullptr;
@@ -762,7 +762,6 @@ static void ensureModel() {
 
 // ---------- public ----------
 void voiceBegin(int micPin, int lightPin) {
-  lock = xSemaphoreCreateMutex();
   events = xQueueCreate(4, sizeof(VoiceEvent));
   vp.begin("voice");
   cfg.on = vp.getBool("on", false);
