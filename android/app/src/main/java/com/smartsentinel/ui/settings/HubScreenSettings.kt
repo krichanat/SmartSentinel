@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.TouchApp
@@ -75,27 +76,28 @@ fun HubScreenSection(vm: SentinelViewModel, d: Display, w: Weather) {
 
     SectionHeader(stringResource(R.string.section_screen))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        HubToggle(0, 10, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
+        HubToggle(0, 11, Icons.Filled.PowerSettingsNew, stringResource(R.string.screen_power),
             stringResource(if (d.on) R.string.screen_power_on else R.string.screen_power_off), d.on) { vm.display("screen" to it) }
-        HubItem(1, 10, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
+        HubItem(1, 11, Icons.Filled.Timer, stringResource(R.string.screen_sleep),
             if (d.sleepSeconds == 0) stringResource(R.string.screen_never) else stringResource(R.string.screen_after_s, d.sleepSeconds)) { editing = "sleep" }
-        HubItem(2, 10, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
+        HubItem(2, 11, Icons.Filled.Sensors, stringResource(R.string.screen_wake),
             if (d.tof) stringResource(R.string.screen_wake_desc, d.wakeMm / 10f) else stringResource(R.string.screen_wake_no_tof)) { editing = "wake" }
-        HubItem(3, 10, Icons.Filled.Schedule, stringResource(R.string.tof_hours),
+        HubItem(3, 11, Icons.Filled.Schedule, stringResource(R.string.tof_hours),
             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
             else if (d.tofFrom == d.tofTo) stringResource(R.string.tof_hours_all)
             else stringResource(R.string.aod_hours_line, hhmm(d.tofFrom), hhmm(d.tofTo)), enabled = d.tof) { editing = "tofHours" }
-        HubItem(4, 10, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
+        HubItem(4, 11, Icons.Filled.FrontHand, stringResource(R.string.screen_hand),
             if (!d.tof) stringResource(R.string.screen_wake_no_tof)
             else if (d.handOffSeconds == 0) stringResource(R.string.screen_hand_off)
             else stringResource(R.string.screen_hand_desc, d.handOffSeconds), enabled = d.tof) { editing = "hand" }
-        HubToggle(5, 10, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
-        HubToggle(6, 10, Icons.Filled.Home, stringResource(R.string.wake_to_main),
+        HubToggle(5, 11, Icons.Filled.Schedule, stringResource(R.string.show_seconds), stringResource(R.string.show_seconds_desc), d.seconds) { vm.display("seconds" to it) }
+        HubToggle(6, 11, Icons.Filled.Home, stringResource(R.string.wake_to_main),
             stringResource(if (d.wakeToMain) R.string.wake_to_main_on else R.string.wake_to_main_off), d.wakeToMain) { vm.display("wakeToMain" to it) }
-        HubToggle(7, 10, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
-        HubItem(8, 10, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
+        HubToggle(7, 11, Icons.Filled.TouchApp, stringResource(R.string.screen_tap), stringResource(R.string.screen_tap_desc), d.tap) { vm.display("tap" to it) }
+        HubItem(8, 11, Icons.Filled.ViewCarousel, stringResource(R.string.screen_page),
             if (d.pageSeconds == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.screen_every_s, d.pageSeconds)) { editing = "page" }
-        HubItem(9, 10, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        HubItem(9, 11, Icons.Filled.SkipNext, stringResource(R.string.screen_next), stringResource(R.string.screen_next_desc)) { vm.display("next" to true) }
+        HubToggle(10, 11, Icons.Filled.Contrast, stringResource(R.string.pixel_shift), stringResource(R.string.pixel_shift_desc), d.pixelShift) { vm.display("pixelShift" to it) }
     }
 
     WeatherSection(vm, w)

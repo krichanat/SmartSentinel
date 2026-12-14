@@ -75,6 +75,8 @@ class SentinelApi(private val base: String, private val token: String?, private 
 
     suspend fun state(): HubState = json.decodeFromString(call("/api/state"))
 
+    suspend fun history(hours: Int): HistoryResponse = json.decodeFromString(call("/api/history?hours=$hours", timeoutMs = 10_000))
+
     suspend fun events(since: Long): EventsResponse = json.decodeFromString(call("/api/events?since=$since"))
 
     suspend fun setOutput(id: String, on: Boolean? = null, color: String? = null): HubState {

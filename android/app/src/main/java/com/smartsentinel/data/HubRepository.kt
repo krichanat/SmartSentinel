@@ -250,6 +250,7 @@ class HubRepository(
             handOffSeconds = int("handOffSeconds") ?: d.handOffSeconds,
             seconds = bool("seconds") ?: d.seconds,
             wakeToMain = bool("wakeToMain") ?: d.wakeToMain,
+            pixelShift = bool("pixelShift") ?: d.pixelShift,
             tofFrom = int("tofFrom") ?: d.tofFrom,
             tofTo = int("tofTo") ?: d.tofTo,
             autoBrightness = bool("autoBrightness") ?: d.autoBrightness,
@@ -262,6 +263,22 @@ class HubRepository(
             aodTo = int("aodTo") ?: d.aodTo,
             aodSeconds = int("aodSeconds") ?: d.aodSeconds,
         )
+    }
+
+    /** History for the charts; demo mode makes up a smooth week. Null when the hub cannot be reached. */
+    suspend fun history(hours: Int): HistoryResponse? {
+        if (settings.value.demo) {
+            val now = System.currentTimeMillis() / 1000 / 300 * 300
+            val n = hours * 12
+            return HistoryResponse(300, List(n) { i ->
+                val t = now - (n - 1 - i) * 300L
+                val day = 2 * Math.PI * (t % 86400) / 86400.0
+                listOf(t.toDouble(), 29.0 + 2.5 * sin(day - 2.0), 60.0 - 8 * sin(day - 2.0), 28.0 + 14 * sin(day + 0.5) + 6 * sin(i / 40.0),
+                    31.0 + 4 * sin(day - 2.2), 70.0 - 15 * sin(day - 2.2))
+            })
+        }
+        val b = base ?: return null
+        return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin).history(hours) }.getOrNull()
     }
 
     suspend fun setThresholds(t: Thresholds): String? {
@@ -351,6 +368,11 @@ class HubRepository(
             thresholds = prev?.thresholds ?: Thresholds(tempHigh = 31.0),
             wifi = Wifi("MyHomeWiFi", true, -48, "192.168.1.20", "SmartSentinel-A1B2"),
             lastEvent = 3,
+            display = prev?.display ?: Display(),
+            weather = prev?.weather ?: Weather(place = "Bangkok", temp = 32.0, code = 2),
+            air = Air(pm25 = 31.4, aqi = 92, age = 600),
+            matter = prev?.matter ?: MatterInfo(running = true, code = "34970112332", qr = "https://project-chip.github.io/connectedhomeip/qrcode.html?data=MT%3AY.K9042C00KA0648G00"),
+            historyPoints = 2016,
         )
         if (_events.value.isEmpty()) {
             val now = System.currentTimeMillis()

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
@@ -95,7 +96,8 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) { StatusCard(st, link) { nav.tab(SettingsRoute) } }
-            item { ClimateCard(st) }
+            item { ClimateCard(st, onHistory = nav::history) }
+            item { AirCard(st, onHistory = nav::history) }
             item { CameraCard(vm, st, onOpen = { nav.tab(CameraRoute) }) }
             item {
                 DashCard(stringResource(R.string.card_devices), onClick = { nav.tab(DevicesRoute) }) {
@@ -103,11 +105,15 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
                 }
             }
             item {
-                DashCard(stringResource(R.string.card_google_home), onClick = { nav.tab(DevicesRoute) }) {
+                DashCard(stringResource(R.string.card_google_home), onClick = nav::googleHome) {
+                    val m = st.matter
+                    Text(
+                        stringResource(R.string.gh_status_line, stringResource(when { !m.running -> R.string.gh_matter_off; m.commissioned -> R.string.gh_matter_connected; else -> R.string.gh_matter_ready })),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
                     if (homeStatus == GoogleHomeBridge.Status.READY && homeDevices.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
                         HomeDevicesList(homeDevices.take(4)) { id, on -> vm.setHomeDevice(id, on) }
-                    } else {
-                        Text(stringResource(R.string.gh_not_set_up_short), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -182,8 +188,8 @@ private fun StatusCard(st: HubState, link: Link, onLink: () -> Unit) {
 }
 
 @Composable
-private fun ClimateCard(st: HubState) {
-    DashCard(stringResource(R.string.card_climate)) {
+private fun ClimateCard(st: HubState, onHistory: () -> Unit) {
+    DashCard(stringResource(R.string.card_climate), onClick = onHistory) {
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Reading(Icons.Filled.Thermostat, st.sensor.temperature?.let { "%.1f".format(it) } ?: "--", "°C", stringResource(R.string.temperature))
             Reading(Icons.Filled.WaterDrop, st.sensor.humidity?.let { "%.0f".format(it) } ?: "--", "%", stringResource(R.string.humidity))
@@ -192,6 +198,38 @@ private fun ClimateCard(st: HubState) {
         Text(
             if (st.sensor.ok) stringResource(R.string.thresholds_line, st.thresholds.tempLow, st.thresholds.tempHigh, st.thresholds.humLow, st.thresholds.humHigh)
             else stringResource(R.string.sensor_not_ready),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Thai Pollution Control Department PM2.5 bands (µg/m³, since 2023): 0-15, 15.1-25, 25.1-37.5, 37.6-75, over 75. */
+fun pmLevel(pm: Double): Int = when {
+    pm <= 15.0 -> R.string.pm_level_1
+    pm <= 25.0 -> R.string.pm_level_2
+    pm <= 37.5 -> R.string.pm_level_3
+    pm <= 75.0 -> R.string.pm_level_4
+    else -> R.string.pm_level_5
+}
+
+@Composable
+private fun AirCard(st: HubState, onHistory: () -> Unit) {
+    DashCard(stringResource(R.string.card_air), onClick = onHistory) {
+        val a = st.air
+        if (a == null) {
+            Text(stringResource(R.string.air_none), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            return@DashCard
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Reading(Icons.Filled.Air, "%.0f".format(a.pm25), "µg/m³", "PM2.5")
+            st.weather.temp?.let { Reading(Icons.Filled.Thermostat, "%.0f".format(it), "°C", stringResource(R.string.history_outside)) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(pmLevel(a.pm25)), style = MaterialTheme.typography.titleSmall,
+            color = if (a.pm25 > 37.5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        Text(
+            listOf(st.weather.place, stringResource(R.string.air_note)).filter { it.isNotEmpty() }.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

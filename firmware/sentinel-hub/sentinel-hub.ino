@@ -35,6 +35,10 @@
 #include <esp_https_server.h>
 #include <esp_random.h>
 #include <time.h>
+#include <FFat.h>
+#include <Matter.h>
+#include <qrcode.h>
+#include <app/server/Server.h>
 #include "secrets.h"
 
 static const char *FW_VERSION = "1.0.0";
@@ -60,11 +64,11 @@ static int8_t morphDir = 0;  // -1 main -> AOD, +1 AOD -> main
 static const IPAddress AP_IP(192, 168, 4, 1), AP_MASK(255, 255, 255, 0);
 static const char *CAM_HOST = "192.168.4.2";
 
-// ---------- shared state (guarded by `lock`) ----------
-static SemaphoreHandle_t lock;
+// ---------- shared state (guarded by `stateLock`) ----------
+static SemaphoreHandle_t stateLock;
 struct Guard {
-  Guard() { xSemaphoreTakeRecursive(lock, portMAX_DELAY); }
-  ~Guard() { xSemaphoreGiveRecursive(lock); }
+  Guard() { xSemaphoreTakeRecursive(stateLock, portMAX_DELAY); }
+  ~Guard() { xSemaphoreGiveRecursive(stateLock); }
 };
 
 struct Output {
@@ -283,6 +287,37 @@ static float wxHTemp[WX_HOURS];
 static uint8_t wxHRh[WX_HOURS];
 static int16_t wxHCode[WX_HOURS];
 static bool wxHDay[WX_HOURS];
+// Outdoor air from the Open-Meteo air-quality API, same place as the weather.
+static float aqPm25 = NAN;     // µg/m³, this hour
+static int aqAqi = -1;         // US AQI (the API has no Thai AQI; the app grades PM2.5 by Thai PCD levels)
+static uint32_t aqAt = 0;
+static bool aqFresh() { return !isnan(aqPm25) && aqAt && millis() - aqAt < 3 * 3600000UL; }
+
+// OLED burn-in guard: the picture drifts by one pixel every 2 minutes (the AOD has its own, larger drift).
+static bool pixelShift = true;
+
+// History for the app's charts: one point every 5 minutes for 7 days, in PSRAM, saved to the FAT
+// partition every 30 minutes (and before an update) so a restart keeps it.
+struct HistPoint { uint32_t t; int16_t temp, pm, outT; uint8_t hum, outH; } __attribute__((packed));
+static const int HIST_N = 7 * 24 * 12;
+static const uint32_t HIST_EVERY = 300;  // seconds
+static HistPoint *hist = nullptr;
+static int histHead = 0, histCount = 0;  // ring: next write position, points stored
+static volatile bool histSaveNow = false;
+static const int16_t H_NONE = INT16_MIN;
+
+// Matter: the hub as a Matter device, so Google Home (or any Matter app) sees its temperature and
+// humidity and can switch the screen and the RGB LED. Commissioned with the code on the OLED.
+static MatterTemperatureSensor mtTemp;
+static MatterHumiditySensor mtHum;
+static MatterOnOffPlugin mtScreen;
+static MatterColorLight mtLed;
+static bool matterUp = false;
+static int crashRun = 0;  // crash restarts in a row (see matterStart)
+static volatile int8_t mtScreenReq = -1;  // set by the Matter task, done in loop()
+static volatile bool mtLedReq = false;
+static volatile bool mtLedOn = false;
+static espHsvColor_t mtLedHsv = {0, 0, 0};
 static bool autoBright = true;
 static uint8_t manualBright = 200; // 1..255, used when auto is off or not calibrated
 static uint8_t curBright = 0;
@@ -374,6 +409,7 @@ static void sleepScreen() {
 }
 
 static void nextPage();
+static void matterShowCode();
 
 // BOOT short press or a tap on the light sensor: wake the screen if it is off (or was woken just now,
 // e.g. by the hand passing the distance sensor on its way), otherwise show the next page. Either way
@@ -382,11 +418,11 @@ static void nextPage();
 // Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
 // Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
 // Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = -5, 2 taps = save and back to the list.
-enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV };
+enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR };
 
 static UiMode uiMode = UI_PAGES;
 static int menuIndex = 0;
-enum ItemKind { K_BOOL, K_NUM, K_EXIT };
+enum ItemKind { K_BOOL, K_NUM, K_EXIT, K_QR };
 struct MenuItem { const char *name; ItemKind kind; int lo, hi; const char *unit; };
 static const MenuItem MENU[] = {
   {"Auto bright", K_BOOL, 0, 1, ""},
@@ -401,6 +437,8 @@ static const MenuItem MENU[] = {
   {"Hand off", K_NUM, 0, 30, "s"},
   {"Seconds", K_BOOL, 0, 1, ""},
   {"Wake to main", K_BOOL, 0, 1, ""},
+  {"Pixel shift", K_BOOL, 0, 1, ""},
+  {"Google Home", K_QR, 0, 0, ""},
   {"Back", K_EXIT, 0, 0, ""},
 };
 static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
@@ -419,6 +457,7 @@ static int menuGet(int i) {
     case 9: return handOffSeconds;
     case 10: return showSeconds;
     case 11: return wakeToMain;
+    case 12: return pixelShift;
   }
   return 0;
 }
@@ -438,6 +477,7 @@ static void menuSet(int i, int v) {
     case 9: handOffSeconds = v; break;
     case 10: setSeconds(v); break;
     case 11: wakeToMain = v; break;
+    case 12: pixelShift = v; break;
   }
 }
 
@@ -455,6 +495,7 @@ static void menuSave(int i) {
     case 9: prefs.putUChar("hand_s", handOffSeconds); break;
     case 10: prefs.putBool("secs", showSeconds); break;
     case 11: prefs.putBool("wake_main", wakeToMain); break;
+    case 12: prefs.putBool("shift", pixelShift); break;
   }
 }
 
@@ -494,6 +535,7 @@ static void onTaps(int n) {
   if (n > 3) return;                                                                     // 4-6 taps: nothing
   if (uiMode == UI_DEVASK) { uiMode = n == 2 ? UI_DEV : UI_PAGES; pageAt = millis(); return; }
   if (uiMode == UI_DEV) { if (n == 1) { uiMode = UI_PAGES; pageAt = millis(); } return; }
+  if (uiMode == UI_QR) { if (n == 1) uiMode = UI_MENU; return; }
   if (uiMode == UI_PAGES) {
     if (n == 1) nextPage();
     else if (n == 2) goAod();
@@ -504,6 +546,7 @@ static void onTaps(int n) {
       const MenuItem &m = MENU[menuIndex];
       if (m.kind == K_BOOL) { menuSet(menuIndex, !menuGet(menuIndex)); menuSave(menuIndex); }
       else if (m.kind == K_NUM) uiMode = UI_EDIT;
+      else if (m.kind == K_QR) matterShowCode();
       else menuExit();
     }
   } else {
@@ -519,12 +562,15 @@ static void onHold(bool first) {
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
   if (uiMode == UI_EDIT) menuSet(menuIndex, menuGet(menuIndex) + 1);  // +1 every 0.5 s = 2 per second
-  else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK) && first) menuExit();
+  else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK || uiMode == UI_QR) && first) menuExit();
 }
 
 static void userPress() { wakeSrc = "boot"; onTaps(1); }
 
 static void drawHeader(const char *title);
+
+static void matterShowCode();
+static void drawMatterCode();
 
 static void drawDev() {
   char l[40];
@@ -563,6 +609,7 @@ static void drawDev() {
 static void drawMenu() {
   char v[16];
   if (uiMode == UI_DEVASK || uiMode == UI_DEV) { drawDev(); return; }
+  if (uiMode == UI_QR) { drawMatterCode(); return; }
   oled.clearBuffer();
   if (uiMode == UI_EDIT) {
     const MenuItem &m = MENU[menuIndex];
@@ -583,7 +630,7 @@ static void drawMenu() {
       int i = first + r, y = 14 + 12 * (r + 1);
       if (i == menuIndex) { oled.drawBox(0, y - 11, 128, 12); oled.setDrawColor(0); }
       oled.drawStr(2, y - 2, MENU[i].name);
-      if (MENU[i].kind != K_EXIT) { menuValueText(i, v, sizeof(v)); oled.drawStr(126 - oled.getStrWidth(v), y - 2, v); }
+      if (MENU[i].kind == K_BOOL || MENU[i].kind == K_NUM) { menuValueText(i, v, sizeof(v)); oled.drawStr(126 - oled.getStrWidth(v), y - 2, v); }
       oled.setDrawColor(1);
     }
   }
@@ -783,11 +830,11 @@ static void nextPage() {
 
 static void drawHeader(const char *title) {
   oled.setFont(u8g2_font_6x12_tr);
-  oled.drawStr(0, 10, title);
+  oled.drawStr(1, 10, title);
   // status icons on the right: W = home Wi-Fi, C = camera, ! = alert
   char s[8];
   snprintf(s, sizeof(s), "%c%c%c", WiFi.status() == WL_CONNECTED ? 'W' : '-', camOnline ? 'C' : '-', activeAlerts ? '!' : ' ');
-  oled.drawStr(128 - oled.getStrWidth(s), 10, s);
+  oled.drawStr(127 - oled.getStrWidth(s), 10, s);
   oled.drawHLine(0, 13, 128);
 }
 
@@ -842,8 +889,20 @@ static void drawHeader(const char *title);
 static void drawWeatherPage() {
   bool ascii = true;
   for (const char *c = wxPlace; *c; c++) if ((uint8_t)*c > 126) ascii = false;
-  drawHeader(wxPlace[0] && ascii ? wxPlace : "Weather");
-  char s[24];
+  char s[24], pm[16] = "";
+  if (aqFresh()) snprintf(pm, sizeof(pm), "PM2.5 %.0f", aqPm25);
+  char title[48];
+  strlcpy(title, wxPlace[0] && ascii ? wxPlace : "Weather", sizeof(title));
+  oled.setFont(u8g2_font_6x12_tr);
+  int pw = pm[0] ? oled.getStrWidth(pm) : 0;
+  while (pm[0] && strlen(title) > 1 && oled.getStrWidth(title) > 128 - pw - 8) title[strlen(title) - 1] = 0;
+  drawHeader(title);
+  if (pm[0]) {  // PM2.5 in place of the status letters
+    oled.setDrawColor(0);
+    oled.drawBox(128 - pw - 6, 0, pw + 6, 11);
+    oled.setDrawColor(1);
+    oled.drawStr(127 - pw, 10, pm);
+  }
   if (!wxOn || !wxFresh()) {
     oled.setFont(u8g2_font_6x12_tr);
     const char *m = !wxOn ? "Weather is off" : WiFi.status() == WL_CONNECTED ? "Getting weather..." : "No internet";
@@ -1182,6 +1241,109 @@ static void morphStep() {
 
 }
 
+// Moves the whole picture by up to one pixel (a different direction every 2 minutes), but only as far
+// as the picture has empty space on that side, so nothing is ever cut off at the edges.
+static void burnInShift() {
+  if (!pixelShift) return;
+  static const int8_t ORBIT[8][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}};
+  const int8_t *o = ORBIT[(millis() / 120000UL) % 8];
+  uint8_t *b = oled.getBufferPtr();  // 8 rows of 128 bytes, each byte 8 pixels tall, bit 0 on top
+  int minX = 128, maxX = -1, minY = 64, maxY = -1;
+  for (int p = 0; p < 8; p++)
+    for (int x = 0; x < 128; x++) {
+      uint8_t v = b[p * 128 + x];
+      if (!v) continue;
+      minX = min(minX, x); maxX = max(maxX, x);
+      minY = min(minY, p * 8 + __builtin_ctz(v));
+      maxY = max(maxY, p * 8 + 31 - __builtin_clz((uint32_t)v));
+    }
+  if (maxX < 0) return;
+  int dx = constrain((int)o[0], -minX, 127 - maxX), dy = constrain((int)o[1], -minY, 63 - maxY);
+  if (dx)
+    for (int p = 0; p < 8; p++) {
+      uint8_t *r = b + p * 128;
+      if (dx > 0) { memmove(r + dx, r, 128 - dx); memset(r, 0, dx); }
+      else { memmove(r, r - dx, 128 + dx); memset(r + 128 + dx, 0, -dx); }
+    }
+  if (dy)
+    for (int x = 0; x < 128; x++) {
+      uint64_t c = 0;
+      for (int p = 0; p < 8; p++) c |= (uint64_t)b[p * 128 + x] << (8 * p);
+      c = dy > 0 ? c << dy : c >> -dy;
+      for (int p = 0; p < 8; p++) b[p * 128 + x] = c >> (8 * p);
+    }
+}
+
+// The Matter setup code: a QR code for the Google Home app's camera, and the 11-digit code to type.
+static uint8_t qrMods[33 * 33];
+static int qrSize = 0;
+static void qrKeep(esp_qrcode_handle_t q) {
+  qrSize = min(esp_qrcode_get_size(q), 33);
+  for (int y = 0; y < qrSize; y++)
+    for (int x = 0; x < qrSize; x++) qrMods[y * qrSize + x] = esp_qrcode_get_module(q, x, y);
+}
+
+static void drawMatterCode() {
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_6x12_tr);
+  if (!matterUp) {
+    drawHeader("Google Home");
+    oled.drawStr(0, 32, staConfigured ? "Matter not running" : "Set up Wi-Fi first");
+    oled.sendBuffer();
+    return;
+  }
+  if (Matter.isDeviceCommissioned()) {
+    drawHeader("Google Home");
+    oled.drawStr(0, 30, "Connected");
+    oled.setFont(u8g2_font_5x8_tr);
+    oled.drawStr(0, 44, "Remove it in the Google");
+    oled.drawStr(0, 54, "Home app to set up again");
+    oled.sendBuffer();
+    return;
+  }
+  // QR on a lit square (scanners want dark modules on a light background), quiet zone included
+  String url = Matter.getOnboardingQRCodeUrl();
+  int at = url.indexOf("data=");
+  String payload = at >= 0 ? url.substring(at + 5) : url;
+  payload.replace("%3A", ":");
+  esp_qrcode_config_t cfg = {};
+  cfg.display_func = qrKeep;
+  cfg.max_qrcode_version = 4;
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+  qrSize = 0;
+  esp_qrcode_generate(&cfg, payload.c_str());
+  int scale = qrSize && qrSize * 2 <= 56 ? 2 : 1;
+  oled.drawBox(0, 0, 64, 64);
+  oled.setDrawColor(0);
+  int off = (64 - qrSize * scale) / 2;
+  for (int y = 0; y < qrSize; y++)
+    for (int x = 0; x < qrSize; x++)
+      if (qrMods[y * qrSize + x]) oled.drawBox(off + x * scale, off + y * scale, scale, scale);
+  oled.setDrawColor(1);
+  String code = Matter.getManualPairingCode();  // 11 digits, shown as 4-3-4
+  oled.setFont(u8g2_font_5x8_tr);
+  oled.drawStr(68, 9, "Google Home");
+  oled.drawStr(68, 19, "app: Add >");
+  oled.drawStr(68, 29, "Matter device");
+  oled.drawStr(68, 42, "or type:");
+  oled.setFont(u8g2_font_6x12_tr);
+  oled.drawStr(68, 53, code.substring(0, 4).c_str());
+  oled.drawStr(68, 64, (code.substring(4, 7) + "-" + code.substring(7)).c_str());
+  oled.sendBuffer();
+}
+
+// Shows the code and, if the commissioning window timed out (15 min after start), opens it again.
+static void matterShowCode() {
+  uiMode = UI_QR;
+  uiDirty = true;
+  if (!matterUp || Matter.isDeviceCommissioned()) return;
+  chip::DeviceLayer::PlatformMgr().LockChipStack();
+  auto &cwm = chip::Server::GetInstance().GetCommissioningWindowManager();
+  if (!cwm.IsCommissioningWindowOpen())
+    cwm.OpenBasicCommissioningWindow(chip::System::Clock::Seconds32(15 * 60), chip::CommissioningWindowAdvertisement::kAllSupported);
+  chip::DeviceLayer::PlatformMgr().UnlockChipStack();
+}
+
 static void drawOled() {
   if (!oledOk) return;
   Guard g;
@@ -1256,6 +1418,7 @@ static void drawOled() {
       }
     }
   }
+  burnInShift();
   oled.sendBuffer();
 }
 
@@ -1384,7 +1547,7 @@ static void fillState(JsonDocument &d) {
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
-  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain;
+  disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain; disp["pixelShift"] = pixelShift;
   disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo; disp["loopMs"] = max(loopMaxShown, loopMaxMs);
   JsonArray wl = disp["wakeLog"].to<JsonArray>();
   for (int i = 0; i < wakeLogN; i++) { JsonObject e = wl.add<JsonObject>(); e["at"] = wakeLog[i].at; e["what"] = wakeLog[i].what; }
@@ -1401,6 +1564,16 @@ static void fillState(JsonDocument &d) {
     wx["temp"] = wxTemp; wx["code"] = wxCode; wx["day"] = wxDay; wx["age"] = (millis() - wxAt) / 1000;
     wx["rh"] = wxRh; wx["hi"] = wxHi; wx["lo"] = wxLo;
   }
+  if (aqFresh()) { JsonObject a = d["air"].to<JsonObject>(); a["pm25"] = aqPm25; a["aqi"] = aqAqi; a["age"] = (millis() - aqAt) / 1000; }
+  JsonObject mt = d["matter"].to<JsonObject>();
+  mt["running"] = matterUp;
+  if (matterUp) {
+    bool c = Matter.isDeviceCommissioned();
+    mt["commissioned"] = c;
+    mt["online"] = Matter.isOnline();
+    if (!c) { mt["code"] = Matter.getManualPairingCode(); mt["qr"] = Matter.getOnboardingQRCodeUrl(); }
+  }
+  d["historyPoints"] = histCount;
   JsonObject w = d["wifi"].to<JsonObject>();
   w["ssid"] = staSsid;
   w["connected"] = WiFi.status() == WL_CONNECTED;
@@ -1421,6 +1594,8 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["loopMs"] = max(loopMaxShown, loopMaxMs);  // responsiveness check, no secrets
   d["uptime"] = millis() / 1000;
   d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
+  d["heap"] = ESP.getFreeHeap();
+  d["matter"] = matterUp ? (Matter.isDeviceCommissioned() ? "home" : "ready") : crashRun >= 3 ? "safe_mode" : "off";
   return sendJson(req, d);
 }
 
@@ -1727,6 +1902,8 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     if (!in["tofFrom"].isNull()) { tofFrom = constrain(in["tofFrom"].as<int>(), 0, 1439); prefs.putUShort("tof_from", tofFrom); }
     if (!in["tofTo"].isNull()) { tofTo = constrain(in["tofTo"].as<int>(), 0, 1439); prefs.putUShort("tof_to", tofTo); }
     if (!in["wakeToMain"].isNull()) { wakeToMain = in["wakeToMain"].as<bool>(); prefs.putBool("wake_main", wakeToMain); }
+    if (!in["pixelShift"].isNull()) { pixelShift = in["pixelShift"].as<bool>(); prefs.putBool("shift", pixelShift); }
+    if (in["matterCode"] == true) { wakeSrc = "app"; wakeScreen(); matterShowCode(); }
     if (!in["seconds"].isNull()) { setSeconds(in["seconds"].as<bool>()); prefs.putBool("secs", showSeconds); }
     if (!in["weather"].isNull()) { wxOn = in["weather"].as<bool>(); prefs.putBool("wx_on", wxOn); wxRefresh = true; }
     if (!in["wxAuto"].isNull()) { wxAuto = in["wxAuto"].as<bool>(); prefs.putBool("wx_auto", wxAuto); wxRefresh = true; }
@@ -1779,6 +1956,47 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   return sendJson(req, d);
 }
 
+// GET /api/history?hours=24 (1..168): {"interval":300,"points":[[unix, temp, hum, pm25, outTemp, outHum], ...]}
+// Missing values are null. Sent in chunks; the points are copied first so the lock is held only briefly.
+static esp_err_t historyHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  char q[32], v[8];
+  int hours = 24;
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "hours", v, sizeof(v)) == ESP_OK)
+    hours = constrain(atoi(v), 1, 168);
+  uint32_t from = (uint32_t)time(nullptr) - hours * 3600UL;
+  HistPoint *tmp = nullptr;
+  int n = 0;
+  {
+    Guard g;
+    if (hist && histCount && (tmp = (HistPoint *)ps_malloc(sizeof(HistPoint) * histCount)))
+      for (int i = 0; i < histCount; i++) {
+        const HistPoint &p = hist[(histHead + HIST_N - histCount + i) % HIST_N];
+        if (p.t >= from) tmp[n++] = p;
+      }
+  }
+  httpd_resp_set_type(req, "application/json");
+  char buf[1100];
+  int len = snprintf(buf, sizeof(buf), "{\"interval\":%lu,\"points\":[", (unsigned long)HIST_EVERY);
+  auto num = [&](int16_t x, float scale) {
+    len += x == H_NONE ? snprintf(buf + len, sizeof(buf) - len, "null") : snprintf(buf + len, sizeof(buf) - len, "%.1f", x / scale);
+  };
+  for (int i = 0; i < n; i++) {
+    const HistPoint &p = tmp[i];
+    len += snprintf(buf + len, sizeof(buf) - len, "%s[%lu,", i ? "," : "", (unsigned long)p.t);
+    num(p.temp, 10); buf[len++] = ',';
+    num(p.hum == 255 ? H_NONE : p.hum, 1); buf[len++] = ',';
+    num(p.pm, 10); buf[len++] = ',';
+    num(p.outT, 10); buf[len++] = ',';
+    num(p.outH == 255 ? H_NONE : p.outH, 1); buf[len++] = ']';
+    if (len > 900) { httpd_resp_send_chunk(req, buf, len); len = 0; }
+  }
+  len += snprintf(buf + len, sizeof(buf) - len, "]}");
+  httpd_resp_send_chunk(req, buf, len);
+  free(tmp);
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.max_uri_handlers = 20;
@@ -1807,6 +2025,7 @@ static void startHttp() {
     {.uri = "/api/camera/control", .method = HTTP_GET, .handler = cameraControlHandler},
     {.uri = "/api/camera/snapshot", .method = HTTP_GET, .handler = snapshotHandler},
     {.uri = "/api/camera/stream", .method = HTTP_GET, .handler = streamHandler},
+    {.uri = "/api/history", .method = HTTP_GET, .handler = historyHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
@@ -2000,7 +2219,210 @@ static void weatherTask(void *) {
       have = false;
     }
     http.end();
+    if (!have) continue;
+    // PM2.5 outside, same place
+    snprintf(url, sizeof(url), "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.4f&longitude=%.4f"
+             "&current=pm2_5,us_aqi&timezone=auto", lat, lon);
+    HTTPClient aq;
+    aq.setTimeout(8000);
+    code = aq.begin(tls, url) ? aq.GET() : -1;
+    if (code == 200) {
+      JsonDocument j;
+      if (!deserializeJson(j, aq.getString()) && !j["current"]["pm2_5"].isNull()) {
+        Guard g;
+        aqPm25 = j["current"]["pm2_5"] | NAN;
+        aqAqi = j["current"]["us_aqi"] | -1;
+        aqAt = millis();
+        Serial.printf("[aq] PM2.5 %.1f AQI %d\n", aqPm25, aqAqi);
+      }
+    } else {
+      Serial.printf("[aq] HTTP %d\n", code);
+    }
+    aq.end();
   }
+}
+
+// ---------- history (core 0) ----------
+static const char *HIST_FILE = "/history.bin";
+static const uint32_t HIST_MAGIC = 0x31545348;  // "HST1"
+
+static void histLoad() {
+  File f = FFat.open(HIST_FILE, "r");
+  if (!f) return;
+  uint32_t magic = 0, n = 0;
+  f.read((uint8_t *)&magic, 4);
+  f.read((uint8_t *)&n, 4);
+  if (magic == HIST_MAGIC && n <= (uint32_t)HIST_N && f.read((uint8_t *)hist, n * sizeof(HistPoint)) == n * sizeof(HistPoint)) {
+    Guard g;
+    histCount = n;
+    histHead = n % HIST_N;
+  }
+  f.close();
+  Serial.printf("[hist] loaded %d points\n", histCount);
+}
+
+static void histSave() {
+  HistPoint *tmp = (HistPoint *)ps_malloc(sizeof(HistPoint) * HIST_N);
+  if (!tmp) return;
+  uint32_t n;
+  {
+    Guard g;
+    n = histCount;
+    for (uint32_t i = 0; i < n; i++) tmp[i] = hist[(histHead + HIST_N - n + i) % HIST_N];  // oldest first
+  }
+  File f = FFat.open("/history.tmp", "w");
+  if (f) {
+    f.write((const uint8_t *)&HIST_MAGIC, 4);
+    f.write((const uint8_t *)&n, 4);
+    f.write((const uint8_t *)tmp, n * sizeof(HistPoint));
+    f.close();
+    FFat.remove(HIST_FILE);
+    FFat.rename("/history.tmp", HIST_FILE);  // a power cut mid-write leaves the old file
+  }
+  free(tmp);
+}
+
+static void historyTask(void *) {
+  bool fs = FFat.begin(true);  // the first time this formats the empty FAT partition (a few seconds)
+  Serial.printf("[hist] FAT %s\n", fs ? "ok" : "failed");
+  hist = (HistPoint *)ps_malloc(sizeof(HistPoint) * HIST_N);
+  if (!hist) vTaskDelete(nullptr);
+  if (fs) histLoad();
+  uint32_t lastSave = millis();
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    time_t now = time(nullptr);
+    if (now > 1700000000) {
+      uint32_t slot = now / HIST_EVERY * HIST_EVERY;
+      Guard g;
+      uint32_t last = histCount ? hist[(histHead + HIST_N - 1) % HIST_N].t : 0;
+      bool deskOk = !isnan(temperature) && millis() - sensorReadAt < 60000;
+      if (slot > last && now - slot < 60 && (deskOk || wxFresh() || aqFresh())) {
+        HistPoint &p = hist[histHead];
+        p.t = slot;
+        p.temp = deskOk ? lroundf(temperature * 10) : H_NONE;
+        p.hum = deskOk ? (uint8_t)lroundf(humidity) : 255;
+        p.pm = aqFresh() ? lroundf(min(aqPm25, 3000.0f) * 10) : H_NONE;
+        p.outT = wxFresh() ? lroundf(wxTemp * 10) : H_NONE;
+        p.outH = wxFresh() && !isnan(wxRh) ? (uint8_t)lroundf(wxRh) : 255;
+        histHead = (histHead + 1) % HIST_N;
+        histCount = min(histCount + 1, HIST_N);
+      }
+    }
+    if (fs && (histSaveNow || millis() - lastSave > 30 * 60000UL)) {
+      histSaveNow = false;
+      lastSave = millis();
+      histSave();
+    }
+  }
+}
+
+// ---------- Matter ----------
+// Endpoints: temperature, humidity, the screen (an on/off plug) and the RGB LED (a colour light).
+// Setup code: random once, kept in NVS. Vendor/product IDs are the Matter test IDs (0xFFF1/0x8000),
+// so Google Home needs them registered in a Google Home Developer Console project.
+// Safe mode: three crash restarts in a row (each within 2 minutes of start) skip Matter, so a Matter
+// problem can never keep the hub from joining Wi-Fi and taking an update.
+static void matterStart() {
+  esp_reset_reason_t why = esp_reset_reason();
+  bool crash = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+  crashRun = crash ? prefs.getUChar("crash_run", 0) + 1 : 0;
+  prefs.putUChar("crash_run", crashRun);
+  if (crashRun >= 3) { Serial.println("[matter] skipped: safe mode after repeated crashes"); return; }
+  if (!staConfigured || !Matter.isNetworkSupported(MATTER_NETWORK_WIFI)) return;
+  Matter.selectNetwork(MATTER_NETWORK_WIFI);
+  uint32_t pass = prefs.getULong("mt_pass", 0);
+  uint16_t disc = prefs.getUShort("mt_disc", 0xFFFF);
+  static const uint32_t BAD[] = {0, 11111111, 22222222, 33333333, 44444444, 55555555, 66666666, 77777777, 88888888, 12345678, 87654321};
+  for (bool bad = true; bad;) {
+    bad = pass < 1 || pass > 99999998;
+    for (uint32_t b : BAD) bad |= pass == b;
+    if (bad) pass = 1 + esp_random() % 99999998;
+  }
+  if (disc > 0xFFF) disc = esp_random() & 0xFFF;
+  prefs.putULong("mt_pass", pass);
+  prefs.putUShort("mt_disc", disc);
+  Matter.setSetupPasscode(pass);
+  Matter.setSetupDiscriminator(disc);
+  Matter.setVendorName("Smart Sentinel");
+  Matter.setProductName("Smart Sentinel Hub");
+  Matter.setSerialNumber(WiFi.macAddress().c_str());
+  Matter.setSoftwareVersionString(FW_VERSION);
+  Matter.setBLEMemoryReleaseEnabled(true);  // BLE is only needed until it is added to a home
+  mtTemp.begin(isnan(temperature) ? 25.0 : temperature);
+  mtHum.begin(isnan(humidity) ? 50.0 : humidity);
+  mtScreen.begin(screenOn);
+  mtScreen.onChange([](bool on) {
+    mtScreenReq = on;  // the screen is driven from loop() only
+    return true;
+  });
+  Output &led = outputs[0];
+  mtLed.begin(led.on, espRgbColorToHsvColor({led.r, led.g, led.b}));
+  mtLed.onChange([](bool on, espHsvColor_t hsv) {
+    mtLedOn = on;
+    mtLedHsv = hsv;
+    mtLedReq = true;
+    return true;
+  });
+  Matter.begin();
+  matterUp = Matter.isStackStarted();
+  Serial.printf("[matter] %s, %s, code %s\n", matterUp ? "running" : "failed",
+                Matter.isDeviceCommissioned() ? "in a home" : "not set up", Matter.getManualPairingCode().c_str());
+}
+
+// loop(): carries out what Google Home asked and tells it what changed here.
+static void matterLoop() {
+  if (!matterUp) return;
+  if (mtScreenReq >= 0) {
+    bool on = mtScreenReq;
+    mtScreenReq = -1;
+    Guard g;
+    bool isOn = screenOn && fadeDir != -1 && morphDir != -1;
+    if (on && !isOn) { wakeSrc = "google"; wakeScreen(); }
+    if (!on && isOn) sleepScreen();
+  }
+  if (mtLedReq) {
+    mtLedReq = false;
+    espRgbColor_t c = espHsvColorToRgbColor(mtLedHsv);
+    Guard g;
+    Output &o = outputs[0];
+    o.on = mtLedOn;
+    o.r = c.r; o.g = c.g; o.b = c.b;
+    applyOutput(o);
+    saveOutputs();
+  }
+  static uint32_t last = 0;
+  if (millis() - last < 1000) return;
+  last = millis();
+  // Matter names the mDNS host after the MAC; sentinel.local is kept as a second (delegated) name.
+  static uint32_t aliasIp = 0;
+  uint32_t ip = WiFi.status() == WL_CONNECTED ? (uint32_t)WiFi.localIP() : 0;
+  if (ip && ip != aliasIp) {
+    mdns_ip_addr_t a = {};
+    a.addr.type = ESP_IPADDR_TYPE_V4;
+    a.addr.u_addr.ip4.addr = ip;
+    esp_err_t e = aliasIp ? mdns_delegate_hostname_set_address("sentinel", &a) : mdns_delegate_hostname_add("sentinel", &a);
+    if (e == ESP_OK) aliasIp = ip;
+  }
+  if (crashRun && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }  // stable: clear the count
+  bool screen, ledOn;
+  float t, h;
+  {
+    Guard g;
+    screen = screenOn && fadeDir != -1 && morphDir != -1;
+    ledOn = outputs[0].on;
+    t = temperature; h = humidity;
+  }
+  if (mtScreen.getOnOff() != screen) mtScreen.setOnOff(screen);
+  if (mtLed.getOnOff() != ledOn) mtLed.setOnOff(ledOn);
+  static float sentT = NAN, sentH = NAN;
+  if (!isnan(t) && !(fabsf(t - sentT) < 0.05f)) { mtTemp.setTemperature(t); sentT = t; }
+  if (!isnan(h) && !(fabsf(h - sentH) < 0.5f)) { mtHum.setHumidity(h); sentH = h; }
+  // Removed from the last home: restart so the commissioning window opens again.
+  static bool was = Matter.isDeviceCommissioned();
+  bool now = Matter.isDeviceCommissioned();
+  if (was && !now) { Serial.println("[matter] removed from home, restarting"); histSaveNow = true; delay(1500); ESP.restart(); }
+  was = now;
 }
 
 // ---------- camera watch task (core 0) ----------
@@ -2032,7 +2454,7 @@ static void camWatchTask(void *) {
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
-  lock = xSemaphoreCreateRecursiveMutex();
+  stateLock = xSemaphoreCreateRecursiveMutex();
   delay(300);
   Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
 
@@ -2053,6 +2475,7 @@ void setup() {
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   showSeconds = prefs.getBool("secs", showSeconds);
   wakeToMain = prefs.getBool("wake_main", wakeToMain);
+  pixelShift = prefs.getBool("shift", pixelShift);
   tofFrom = prefs.getUShort("tof_from", tofFrom);
   tofTo = prefs.getUShort("tof_to", tofTo);
   wxOn = prefs.getBool("wx_on", wxOn);
@@ -2109,6 +2532,7 @@ void setup() {
   snprintf(apSsid, sizeof(apSsid), "SmartSentinel-%02X%02X", mac[4], mac[5]);
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
+  WiFi.enableIPv6(true);  // Matter talks over IPv6
   WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
   WiFi.softAP(apSsid, SENTINEL_AP_PASS, 1, 0, 4);
   Serial.printf("[ap] %s on %s\n", apSsid, AP_IP.toString().c_str());
@@ -2124,16 +2548,18 @@ void setup() {
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
   ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
-  ArduinoOTA.onStart([] { Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
+  ArduinoOTA.onStart([] { histSaveNow = true; Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
   ArduinoOTA.begin();
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(camWatchTask, "cam_watch", 6144, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(historyTask, "history", 6144, nullptr, 1, nullptr, 0);
   oled.setBusClock(800000);  // a full frame in ~13 ms instead of ~25 ms
 
   MDNS.begin("sentinel");
   MDNS.addService("sentinel", "tcp", 80);
   MDNS.addServiceTxt("sentinel", "tcp", "fw", FW_VERSION);
   startHttp();
+  matterStart();
   if (tokens[0].length() == 0) startPairing();  // never paired: show a code straight away
 }
 
@@ -2305,6 +2731,8 @@ void loop() {
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
   if (uiDirty || now - lastOled > (secAnimating() ? 25u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
+  if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
+  matterLoop();
   ArduinoOTA.handle();
   if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));
   delay(2);

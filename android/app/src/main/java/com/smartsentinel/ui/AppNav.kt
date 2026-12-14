@@ -64,6 +64,8 @@ import kotlin.reflect.KClass
 @Serializable object AlertsRoute
 @Serializable object SettingsRoute
 @Serializable object PairRoute
+@Serializable object HistoryRoute
+@Serializable object GoogleHomeRoute
 
 private data class TopLevel(val route: Any, val cls: KClass<*>, val label: Int, val icon: ImageVector, val selectedIcon: ImageVector)
 
@@ -79,6 +81,8 @@ private val topLevels = listOf(
 class Nav(private val c: NavHostController) {
     fun back() { c.popBackStack() }
     fun pair() = c.navigate(PairRoute) { launchSingleTop = true }
+    fun history() = c.navigate(HistoryRoute) { launchSingleTop = true }
+    fun googleHome() = c.navigate(GoogleHomeRoute) { launchSingleTop = true }
     fun tab(route: Any) = c.navigate(route) {
         popUpTo(c.graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
@@ -124,6 +128,8 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
             composable<AlertsRoute> { AlertsScreen(vm) }
             composable<SettingsRoute> { SettingsScreen(vm, nav) }
             composable<PairRoute> { PairScreen(vm, nav) }
+            composable<HistoryRoute> { com.smartsentinel.ui.history.HistoryScreen(vm, nav) }
+            composable<GoogleHomeRoute> { com.smartsentinel.ui.ghome.GoogleHomeScreen(vm, nav) }
         }
     }
 

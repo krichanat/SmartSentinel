@@ -19,7 +19,36 @@ data class HubState(
     val boot: Long = 0,
     val display: Display = Display(),
     val weather: Weather = Weather(),
+    /** Outdoor PM2.5 at the weather place (Open-Meteo air quality); null until the first reading. */
+    val air: Air? = null,
+    val matter: MatterInfo = MatterInfo(),
+    /** Points stored for the history charts (one every 5 minutes, up to 7 days). */
+    val historyPoints: Int = 0,
 )
+
+/** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
+@Serializable
+data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0)
+
+/**
+ * The hub as a Matter device (Google Home). [code] (11 digits) and [qr] (a link whose data= part is the
+ * QR payload "MT:...") are only sent while it is not in a home yet.
+ */
+@Serializable
+data class MatterInfo(
+    val running: Boolean = false,
+    val commissioned: Boolean = false,
+    val online: Boolean = false,
+    val code: String? = null,
+    val qr: String? = null,
+) {
+    /** The "MT:..." setup payload, for Google's commissioning screen. */
+    val payload: String? get() = qr?.substringAfter("data=", "")?.replace("%3A", ":")?.ifEmpty { null }
+}
+
+/** GET /api/history: rows of [unix time, desk °C, desk %RH, outdoor PM2.5, outdoor °C, outdoor %RH], nulls for gaps. */
+@Serializable
+data class HistoryResponse(val interval: Int = 300, val points: List<List<Double?>> = emptyList())
 
 /**
  * Weather the hub shows on its main page (Open-Meteo). [auto] = place found from the home's public IP;
@@ -56,6 +85,8 @@ data class Display(
     val seconds: Boolean = false,
     /** Waking from off/AOD shows the main page; false = the page the screen slept on. */
     val wakeToMain: Boolean = true,
+    /** OLED burn-in guard: the picture drifts by a pixel every 2 minutes. */
+    val pixelShift: Boolean = true,
     /** The distance sensor may wake the screen only between these minutes of the day; equal = all day. */
     val tofFrom: Int = 0,
     val tofTo: Int = 0,

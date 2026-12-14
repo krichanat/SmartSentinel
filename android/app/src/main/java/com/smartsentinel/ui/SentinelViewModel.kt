@@ -51,6 +51,7 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     fun cameraControl(query: String) = launchAct { repo.cameraControl(query) }
     fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
     suspend fun snapshot(): Bitmap? = repo.snapshot()
+    suspend fun history(hours: Int) = repo.history(hours)
     fun cameraFrames() = repo.cameraFrames()
 
     /** Calls [done] with null on success or an error key. */

@@ -1,10 +1,21 @@
 package com.smartsentinel.ui.settings
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -24,6 +35,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -35,6 +48,10 @@ import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.SectionHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -74,12 +91,41 @@ fun WeatherSection(vm: SentinelViewModel, w: Weather) {
                 w.auto && w.place.isNotEmpty() -> stringResource(R.string.weather_auto_line, w.place)
                 w.auto -> stringResource(R.string.weather_auto)
                 else -> w.place
-            }, enabled = w.on) { picking = true }
+            } + "\n" + stringResource(R.string.location_desc), enabled = w.on) { picking = true }
     }
     if (picking) PlaceDialog(
         onDismiss = { picking = false },
         onAuto = { vm.display("wxAuto" to true); picking = false },
     ) { p -> vm.display("wxLat" to p.latitude, "wxLon" to p.longitude, "wxPlace" to p.name); picking = false }
+}
+
+/**
+ * Where this phone is (coarse, city-level), named by the platform geocoder. Asked once, when the user taps
+ * "use this phone's location" at home. Null if there is no fix within 15 s.
+ */
+@SuppressLint("MissingPermission")
+private suspend fun phonePlace(context: Context): Place? {
+    val lm = context.getSystemService(LocationManager::class.java)
+    val provider = if (lm.hasProvider(LocationManager.FUSED_PROVIDER)) LocationManager.FUSED_PROVIDER else LocationManager.NETWORK_PROVIDER
+    val loc: Location = withTimeoutOrNull(15_000) {
+        suspendCancellableCoroutine<Location?> { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            lm.getCurrentLocation(provider, signal, context.mainExecutor) { cont.resume(it) }
+        }
+    } ?: lm.getLastKnownLocation(provider) ?: return null
+    val name = if (!Geocoder.isPresent()) null else withTimeoutOrNull(10_000) {
+        suspendCancellableCoroutine<String?> { cont ->
+            Geocoder(context, Locale.getDefault()).getFromLocation(loc.latitude, loc.longitude, 1, object : Geocoder.GeocodeListener {
+                override fun onGeocode(list: MutableList<android.location.Address>) {
+                    val a = list.firstOrNull()
+                    cont.resume(a?.subLocality ?: a?.locality ?: a?.subAdminArea ?: a?.adminArea)
+                }
+                override fun onError(message: String?) = cont.resume(null)
+            })
+        }
+    }
+    return Place(name ?: "%.3f, %.3f".format(Locale.ROOT, loc.latitude, loc.longitude), loc.latitude, loc.longitude)
 }
 
 @Serializable
@@ -105,6 +151,20 @@ private fun PlaceDialog(onDismiss: () -> Unit, onAuto: () -> Unit, onPick: (Plac
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var failed by remember { mutableStateOf(false) }
+    var locating by remember { mutableStateOf(false) }
+    var locateFailed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun locate() {
+        locating = true
+        locateFailed = false
+        scope.launch {
+            val p = runCatching { phonePlace(context) }.getOrNull()
+            locating = false
+            if (p != null) onPick(p) else locateFailed = true
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) locate() else locateFailed = true }
     LaunchedEffect(query) {
         if (query.trim().length < 2) { results = emptyList(); return@LaunchedEffect }
         delay(400)  // wait for typing to pause
@@ -126,6 +186,19 @@ private fun PlaceDialog(onDismiss: () -> Unit, onAuto: () -> Unit, onPick: (Plac
                     failed -> Text(stringResource(R.string.weather_search_failed), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
                     query.trim().length >= 2 && results.isEmpty() -> Text(stringResource(R.string.weather_no_results), Modifier.padding(top = 12.dp))
                 }
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.use_phone_location)) },
+                    supportingContent = {
+                        Text(stringResource(if (locateFailed) R.string.location_failed else R.string.use_phone_location_desc),
+                            color = if (locateFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    leadingContent = { Icon(Icons.Filled.MyLocation, null) },
+                    trailingContent = { if (locating) androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp)) },
+                    modifier = Modifier.padding(top = 8.dp).clickable(enabled = !locating) {
+                        if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) locate()
+                        else permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    },
+                )
                 LazyColumn(Modifier.heightIn(max = 320.dp).padding(top = 8.dp)) {
                     items(results) { p ->
                         ListItem(
