@@ -435,10 +435,11 @@
     <string name="tap_once">Tap</string>
     <string name="tap_hint">Works like touching the light sensor: tap any number of times, or hold. Pages: 1 tap = next page, 2 = always-on, 3 = menu. Menu: 1 tap = next, 2 = open or save, hold = back.</string>
     <string name="gh_names_title">Names on the hub</string>
-    <string name="gh_names_body">The hub’s screen can’t show Thai letters, and its voice commands are in English. Give a device a name for the hub only; Google Home keeps its own name.</string>
+    <string name="gh_names_body">The hub’s screen can’t show Thai letters. Give a device a name for the hub only; Google Home keeps its own name.</string>
     <string name="gh_names_in_home">In Google Home: %1$s</string>
     <string name="gh_names_say">Say “turn on %1$s” after the wake word</string>
     <string name="gh_names_no_voice">No voice command: use English words the hub can say</string>
+    <string name="gh_names_on_screen">Shown on the hub’s screen</string>
     <string name="gh_names_sending">Sending to the hub…</string>
     <string name="gh_names_edit">Change name</string>
     <string name="gh_names_dialog_title">Name on the hub</string>

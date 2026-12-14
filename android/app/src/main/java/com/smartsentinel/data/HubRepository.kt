@@ -136,17 +136,27 @@ class HubRepository(
                 _link.value = Link.Online(route ?: Route.HOME_NETWORK, b)
                 if (st.cloudHost.isNotEmpty() && st.cloudHost != s.cloudHost) store.setCloudHost(st.cloudHost)
                 failures = 0
-                syncEvents(st, s)
-                runVoiceCommand(st)
-                pushHome(st)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpException) {
+                android.util.Log.w("Sentinel", "state: HTTP ${e.code}")
                 if (e.code == 401) _link.value = Link.Unauthorized
                 delay(3000)
+                continue
             } catch (e: Exception) {
-                base = null
-                if (++failures >= 2) _link.value = Link.Offline(e.message)
+                android.util.Log.w("Sentinel", "state failed", e)
+                // One lost reply is not a lost hub: try the same address again before looking for a new one.
+                if (++failures >= 2) { base = null; _link.value = Link.Offline(e.message) }
+                delay(1000)
+                continue
+            }
+            // Follow-up work: a failure here means that step failed, not that the hub is gone.
+            _state.value?.let { st ->
+                for (step in listOf<suspend () -> Unit>({ syncEvents(st, s) }, { runVoiceCommand(st) }, { pushHome(st) })) {
+                    try { step() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        android.util.Log.w("Sentinel", "after state", e)
+                    }
+                }
             }
             // Through the Worker each poll is a request on the free plan's daily quota: poll less often.
             val fg = foregroundWatchers.value > 0
@@ -276,6 +286,10 @@ class HubRepository(
         }
         return act { it.setDisplay(fields) }
     }
+
+    /** The Tap button's gestures; see SentinelApi.tap and hold. */
+    suspend fun tap(taps: Int): String? = if (settings.value.demo) null else act { it.tap(taps); null }
+    suspend fun hold(first: Boolean): String? = if (settings.value.demo) null else act { it.hold(first); null }
 
     suspend fun setVoice(fields: JsonObject): String? {
         if (settings.value.demo) {

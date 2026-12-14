@@ -353,24 +353,48 @@ fun HubWeatherScreen(vm: SentinelViewModel, nav: Nav) {
 // ---------- pieces ----------
 
 /**
- * The Tap button: a stand-in for a finger on the hub's light sensor. Pressing it tells the hub a finger is
- * on, releasing tells it the finger is off, and the hub's own gesture code counts taps (any number, up to
- * 7) and holds, exactly as for the real sensor. A standard M3 Expressive button (medium size), whose
+ * The Tap button: works like a finger on the hub's light sensor. The gesture is timed here with the
+ * sensor's own rules (firmware loop(): a press of 40 ms to 0.7 s is a tap, taps under 0.35 s apart count
+ * together up to 7, 0.7 s and longer is a hold that repeats every 0.5 s), and only the result goes to the
+ * hub, so Wi-Fi delays cannot turn a tap into a hold. A standard M3 Expressive button (medium size), whose
  * shape morphs while pressed.
  */
 @Composable
 private fun TapButtons(vm: SentinelViewModel) {
     val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     LaunchedEffect(source) {
+        var taps = 0
+        var pressedAt = 0L
+        var held = false
+        var flush: kotlinx.coroutines.Job? = null
+        var holdJob: kotlinx.coroutines.Job? = null
         source.interactions.collect { i ->
             when (i) {
-                is androidx.compose.foundation.interaction.PressInteraction.Press -> vm.touch(true)
+                is androidx.compose.foundation.interaction.PressInteraction.Press -> {
+                    flush?.cancel()  // another tap may follow: wait for it
+                    pressedAt = System.currentTimeMillis()
+                    held = false
+                    holdJob = launch {
+                        kotlinx.coroutines.delay(700)
+                        held = true
+                        taps = 0
+                        vm.hold(true)
+                        while (true) { kotlinx.coroutines.delay(500); vm.hold(false) }
+                    }
+                }
                 is androidx.compose.foundation.interaction.PressInteraction.Release,
-                is androidx.compose.foundation.interaction.PressInteraction.Cancel -> vm.touch(false)
+                is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
+                    holdJob?.cancel()
+                    val ms = System.currentTimeMillis() - pressedAt
+                    if (!held) {  // no 40 ms minimum: that filters sensor noise, a button press is never noise
+                        taps++
+                        if (taps >= 7) { vm.tap(taps); taps = 0 }
+                        else flush = launch { kotlinx.coroutines.delay(350); vm.tap(taps); taps = 0 }
+                    }
+                }
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { vm.touch(false) } }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = {},

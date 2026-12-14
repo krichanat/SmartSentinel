@@ -13,6 +13,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 @Immutable
 data class Voice(
+    /** False when the hub has no microphone fitted: the app then hides everything about voice. */
+    val present: Boolean = true,
     val on: Boolean = false,
     val word: Int = 0,
     val words: List<String> = listOf("Hi ESP"),

@@ -33,6 +33,11 @@
 #include <esp_timer.h>
 #include <ArduinoJson.h>
 
+// The microphone (MAX4466 on PIN_MIC). 0 = not fitted: no audio sampling, no wake word or command models
+// (nothing downloaded or loaded), and the light sensor is read with analogRead(). Set to 1 when a working
+// mic is connected; the voice code and its settings are all still here.
+#define SENTINEL_VOICE 0
+
 // ArduinoJson takes its memory from PSRAM: with malloc() every small block would land in internal RAM,
 // which Wi-Fi, TLS and Matter need (a state reply alone is several KB).
 struct PsramJsonAllocator : ArduinoJson::Allocator {
@@ -89,9 +94,22 @@ static const char *CAM_HOST = "192.168.4.2";
 
 // ---------- shared state (guarded by `stateLock`) ----------
 static SemaphoreHandle_t stateLock;
+// Diagnostics: the longest time any task held the lock, and which task (shown in /api/info as "lock").
+static volatile uint32_t lockMaxMs = 0, lockWaitMaxMs = 0;
+static char lockMaxTask[16] = "";
 struct Guard {
-  Guard() { xSemaphoreTakeRecursive(stateLock, portMAX_DELAY); }
-  ~Guard() { xSemaphoreGiveRecursive(stateLock); }
+  uint32_t at;
+  Guard() {
+    uint32_t t0 = millis();
+    xSemaphoreTakeRecursive(stateLock, portMAX_DELAY);
+    at = millis();
+    if (at - t0 > lockWaitMaxMs) lockWaitMaxMs = at - t0;
+  }
+  ~Guard() {
+    uint32_t held = millis() - at;
+    if (held > lockMaxMs) { lockMaxMs = held; strlcpy(lockMaxTask, pcTaskGetName(nullptr), sizeof(lockMaxTask)); }
+    xSemaphoreGiveRecursive(stateLock);
+  }
 };
 
 struct Output {
@@ -711,9 +729,6 @@ static void goAod() {
 // Off, or still animating on/off: a touch then only wakes the screen. Once the wake animation has
 // finished, taps act straight away.
 static bool screenAsleep() { return !screenOn || fadeDir != 0 || morphDir != 0; }
-
-static volatile bool appTouch = false;   // the app's Tap button is pressed
-static volatile uint32_t appTouchAt = 0;
 
 static void onTaps(int n) {
   uiDirty = true;
@@ -2052,6 +2067,7 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["pairing"] = pairingActive();
   d["tls"] = SENTINEL_TLS_SHA256;
   d["loopMs"] = max(loopMaxShown, loopMaxMs);  // responsiveness check, no secrets
+  { char b[48]; snprintf(b, sizeof b, "held %lu ms by %s, wait %lu ms", (unsigned long)lockMaxMs, lockMaxTask, (unsigned long)lockWaitMaxMs); d["lock"] = b; }
   d["uptime"] = millis() / 1000;
   d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
   d["heap"] = ESP.getFreeHeap();
@@ -2091,6 +2107,7 @@ static void fillVoice(JsonObject v) {
   VoiceCfg c = voiceConfig();
   VoiceStatus st;
   voiceStatus(st);
+  v["present"] = (bool)SENTINEL_VOICE;  // false: no mic fitted, the app hides the voice settings
   v["cmd"] = c.cmd; v["commands"] = st.commands; v["listening"] = st.listening;
   {
     char *list = (char *)ps_malloc(2048);
@@ -2536,9 +2553,17 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     pageAt = millis();
   }
   if (in["next"] | false) { nextPage(); Guard g; wakeSrc = "app"; wakeScreen(); }
-  // The app's Tap button: a finger put on (true) or lifted from (false) a virtual light sensor. The same
-  // gesture code below counts the taps and holds, so it behaves exactly like the real sensor.
-  if (!in["touch"].isNull()) { Guard g; appTouch = in["touch"].as<bool>(); appTouchAt = millis(); }
+  // The app's Tap button. The app times the gesture itself with the light sensor's rules (a press under
+  // 0.7 s is a tap, taps under 0.35 s apart count together, 0.7 s and longer is a hold that repeats every
+  // 0.5 s) and sends the result, so Wi-Fi delays cannot change it: {tap: 1..7} or {hold: "start"|"repeat"}.
+  bool gesture = false;
+  if (!in["tap"].isNull()) { Guard g; wakeSrc = "app"; onTaps(constrain(in["tap"].as<int>(), 1, 7)); gesture = true; }
+  if (!in["hold"].isNull()) { Guard g; wakeSrc = "app"; onHold(strcmp(in["hold"] | "", "repeat") != 0); gesture = true; }
+  if (gesture && in.size() == 1) {  // a gesture alone gets a short reply: the app does not need the state
+    JsonDocument d(&psJson);
+    d["ok"] = true;
+    return sendJson(req, d);
+  }
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
@@ -2644,7 +2669,9 @@ static esp_err_t historyHandler(httpd_req_t *req) {
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.max_uri_handlers = 24;
-  cfg.max_open_sockets = 10;
+  // lwIP has 16 sockets in all (fixed in the core). Each server also uses two of its own (listening and
+  // control), and the cloud link, weather and camera clients need theirs: 6 + 3 here leaves room.
+  cfg.max_open_sockets = 6;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   cfg.recv_wait_timeout = 5;
@@ -2681,7 +2708,7 @@ static void startHttp() {
   // HTTPS: the API only (no Wi-Fi setup pages). This is the port to forward on the router.
   httpd_ssl_config_t ssl = HTTPD_SSL_CONFIG_DEFAULT();
   ssl.httpd.max_uri_handlers = 20;
-  ssl.httpd.max_open_sockets = 4;  // each TLS session costs ~40 KB
+  ssl.httpd.max_open_sockets = 3;  // each TLS session costs ~40 KB (PSRAM); see the HTTP server for the socket count
   ssl.httpd.lru_purge_enable = true;
   ssl.httpd.ctrl_port = 32770;     // the HTTP server already uses the default control port
   ssl.httpd.recv_wait_timeout = 10;
@@ -2936,7 +2963,7 @@ static void historyTask(void *) {
   Serial.printf("[hist] FAT %s\n", fs ? "ok" : "failed");
   hist = (HistPoint *)ps_malloc(sizeof(HistPoint) * HIST_N);
   if (!hist) vTaskDelete(nullptr);
-  if (fs) { histLoad(); voiceFsReady(); }
+  if (fs) { histLoad(); if (SENTINEL_VOICE) voiceFsReady(); }
   uint32_t lastSave = millis();
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -3365,7 +3392,9 @@ void setup() {
   prefs.begin("sentinel");
   ghome = (GHomeDevice *)ps_calloc(GH_MAX, sizeof(GHomeDevice));
   aliasPrefs.begin("alias");
+#if SENTINEL_VOICE
   voiceBegin(PIN_MIC, PIN_LIGHT);  // ADC1 stream: before anything reads the light sensor
+#endif
   strlcpy(staSsid, prefs.getString("ssid", "").c_str(), sizeof(staSsid));
   strlcpy(staPass, prefs.getString("pass", "").c_str(), sizeof(staPass));
   staConfigured = staSsid[0] != 0;
@@ -3575,8 +3604,12 @@ void loop() {
     if (enr && voiceUi != VU_ENROLL && ready) { voiceUi = VU_ENROLL; voiceFlash = VE_NONE; wakeSrc = "voice"; if (aodActive && !screenOn) aodActive = false; wakeScreen(); }
     if (!enr && voiceUi == VU_ENROLL) { voiceUi = VU_NONE; uiDirty = true; }
     if (voiceUi == VU_ENROLL) screenWakeAt = now;
+#if SENTINEL_VOICE
     voiceTick();
     VoiceEvent ev = voicePoll();
+#else
+    VoiceEvent ev = VE_NONE;
+#endif
     if (ev == VE_SAMPLE || ev == VE_RETRY) { voiceFlash = ev; voiceFlashAt = now; uiDirty = true; }
     else if (ev == VE_LISTEN) listenPending = true;
     else if ((ev == VE_COMMAND || ev == VE_NOCMD) && voiceUi != VU_ENROLL) {
@@ -3627,7 +3660,7 @@ void loop() {
   // from the room level (lightAvg). Under 0.7 s it is a tap (taps under 0.35 s apart are counted together, up to 7);
   // longer is a hold. Readings while covered do not move lightAvg, and a change that lasts longer than
   // 3 s (room light switched; 60 s while editing a value) becomes the new room level.
-  static bool covered = false, holdFired = false, byApp = false;
+  static bool covered = false, holdFired = false;
   static uint32_t coverStart = 0, holdRepeatAt = 0, lastRelease = 0;
   static uint8_t tapCount = 0;
   int lightNow = now - lastLight >= 20 ? lightRead() : -1;
@@ -3637,23 +3670,21 @@ void loop() {
     lightRaw = raw;
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
-    if (appTouch && now - appTouchAt > 15000) appTouch = false;  // the release got lost
-    bool c = appTouch || fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
-    bool tapsOn = tapEnabled || byApp;  // the app's button works even with sensor taps turned off
+    bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
     uint32_t rebase = uiMode == UI_EDIT ? 60000 : 3000;
-    if (c && !covered) { covered = true; coverStart = now; holdFired = false; byApp = appTouch; tapsOn = tapEnabled || byApp; }
+    if (c && !covered) { covered = true; coverStart = now; holdFired = false; }
     else if (!c && covered) {
       covered = false;
       uint32_t held = now - coverStart;
-      if (tapsOn && !holdFired && held >= 40 && held < 700) { tapCount++; lastRelease = now; }
+      if (tapEnabled && !holdFired && held >= 40 && held < 700) { tapCount++; lastRelease = now; }
     } else if (c && covered) {
       uint32_t held = now - coverStart;
-      if (held > rebase && !byApp) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
-      else if (tapsOn && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; wakeSrc = byApp ? "app-hold" : "light-hold"; snprintf(wakeDetail, sizeof(wakeDetail), "raw%d avg%d", raw, (int)lightAvg); onHold(true); }
+      if (held > rebase) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
+      else if (tapEnabled && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; wakeSrc = "light-hold"; snprintf(wakeDetail, sizeof(wakeDetail), "raw%d avg%d", raw, (int)lightAvg); onHold(true); }
       else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
     }
-    if (!covered && !appTouch) lightAvg = lightAvg * 0.97f + raw * 0.03f;
-    if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = byApp ? "app" : "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
+    if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
+    if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;

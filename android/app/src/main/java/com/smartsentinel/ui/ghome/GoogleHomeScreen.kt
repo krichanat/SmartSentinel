@@ -127,7 +127,7 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
                     )
                     if (homeDevices.isEmpty()) Text(stringResource(R.string.gh_no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else HomeDevicesList(homeDevices) { id, on -> vm.setHomeDevice(id, on) }
-                    if (homeDevices.isNotEmpty() && state != null) HubNames(homeDevices.take(8), state?.ghome.orEmpty(), vm::setHomeAlias)
+                    if (homeDevices.isNotEmpty() && state != null) HubNames(homeDevices.take(8), state?.ghome.orEmpty(), state?.voice?.present != false, vm::setHomeAlias)
                 } else {
                     Text(stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyLarge)
                 }
@@ -232,7 +232,7 @@ fun GoogleHomeConnect(status: GoogleHomeBridge.Status, onConnect: () -> Unit, mo
  * device can get a name for the hub only (Google Home keeps its own). A row opens a dialog to change it.
  */
 @Composable
-private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, onSave: (String, String) -> Unit) {
+private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Boolean, onSave: (String, String) -> Unit) {
     var editing by remember { mutableStateOf<HomeDevice?>(null) }
     val byId = hub.associateBy { it.id }
     Text(stringResource(R.string.gh_names_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
@@ -247,6 +247,7 @@ private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, onSave: 
                 append(
                     when {
                         h == null -> stringResource(R.string.gh_names_sending)
+                        !mic -> stringResource(R.string.gh_names_on_screen)
                         h.voice -> stringResource(R.string.gh_names_say, shown.lowercase())
                         else -> stringResource(R.string.gh_names_no_voice)
                     },

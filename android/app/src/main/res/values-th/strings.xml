@@ -434,10 +434,11 @@
     <string name="tap_once">แตะ</string>
     <string name="tap_hint">กดแบบเดียวกับแตะเซนเซอร์แสง แตะกี่ครั้งก็ได้ หรือกดค้าง หน้าปกติ: 1 ครั้ง = หน้าถัดไป, 2 ครั้ง = จอเปิดตลอด, 3 ครั้ง = เมนู ในเมนู: 1 ครั้ง = รายการถัดไป, 2 ครั้ง = เปิดหรือบันทึก, ค้าง = ย้อนกลับ</string>
     <string name="gh_names_title">ชื่อบนตัวหลัก</string>
-    <string name="gh_names_body">จอของตัวหลักแสดงตัวอักษรไทยไม่ได้ และคำสั่งเสียงเป็นภาษาอังกฤษ ตั้งชื่อให้อุปกรณ์ใช้เฉพาะบนตัวหลักได้ ส่วนชื่อใน Google Home ยังเหมือนเดิม</string>
+    <string name="gh_names_body">จอของตัวหลักแสดงตัวอักษรไทยไม่ได้ ตั้งชื่อให้อุปกรณ์ใช้เฉพาะบนตัวหลักได้ ส่วนชื่อใน Google Home ยังเหมือนเดิม</string>
     <string name="gh_names_in_home">ใน Google Home: %1$s</string>
     <string name="gh_names_say">พูดคำปลุกแล้วตามด้วย “turn on %1$s”</string>
     <string name="gh_names_no_voice">ยังสั่งด้วยเสียงไม่ได้ ใช้คำภาษาอังกฤษที่ตัวหลักรู้จัก</string>
+    <string name="gh_names_on_screen">แสดงบนจอของตัวหลัก</string>
     <string name="gh_names_sending">กำลังส่งไปที่ตัวหลัก…</string>
     <string name="gh_names_edit">เปลี่ยนชื่อ</string>
     <string name="gh_names_dialog_title">ชื่อบนตัวหลัก</string>

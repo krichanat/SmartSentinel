@@ -82,6 +82,10 @@ class SentinelApi(
 
     private suspend fun call(path: String, body: String? = null, timeoutMs: Int = 4000): String = withContext(Dispatchers.IO) {
         val c = open(path, timeoutMs)
+        // At home (plain HTTP) every request gets its own connection, closed straight after: the hub has
+        // only a few sockets, and idle kept-alive ones would leave none for the screen stream. Over HTTPS
+        // the connection is kept, as a new TLS handshake costs the hub about half a second.
+        if (c !is HttpsURLConnection) c.setRequestProperty("Connection", "close")
         try {
             if (body != null) {
                 c.requestMethod = "POST"
@@ -120,6 +124,12 @@ class SentinelApi(
 
     suspend fun setThresholds(t: Thresholds): HubState =
         json.decodeFromString(call("/api/thresholds", json.encodeToString(Thresholds.serializer(), t)))
+
+    /** The Tap button: [taps] taps (1..7), sent once the gesture is over. */
+    suspend fun tap(taps: Int) { call("/api/display", """{"tap":$taps}""") }
+
+    /** The Tap button held: [first] when it starts counting as a hold, then again every 0.5 s. */
+    suspend fun hold(first: Boolean) { call("/api/display", """{"hold":"${if (first) "start" else "repeat"}"}""") }
 
     /** Changes OLED settings; see POST /api/display in the hub firmware for the fields. */
     suspend fun setDisplay(fields: JsonObject): HubState =
