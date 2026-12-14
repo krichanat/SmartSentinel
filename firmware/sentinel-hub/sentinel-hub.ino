@@ -429,97 +429,129 @@ static void matterShowCode();
 // ---------- on-screen settings, driven by taps on the light sensor ----------
 // Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
 // Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
-// Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = -5, 2 taps = save and back to the list.
+// Editing a value: 1 tap = next preset (wraps), 2 taps = save, hold = cancel. The same presets as the app.
 enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR };
 
 static UiMode uiMode = UI_PAGES;
 static int menuIndex = 0;
+static int editBefore = 0;  // the value when editing started, for cancel
 enum ItemKind { K_BOOL, K_NUM, K_EXIT, K_QR };
-struct MenuItem { const char *name; ItemKind kind; int lo, hi; const char *unit; };
+// What each menu row sets; the order of MENU is the order on screen (most used first).
+enum ItemId { I_BRIGHT, I_AUTOB, I_SLEEP, I_WAKE, I_HAND, I_AOD, I_AODOFF, I_PAGE, I_TAP, I_SECS, I_MAIN, I_SHIFT, I_ALERT, I_QR, I_BACK };
+enum Fmt { F_PLAIN, F_DUR };
+struct MenuItem { ItemId id; const char *name; ItemKind kind; Fmt fmt; const char *unit; const char *zero; const int16_t *presets; uint8_t np; };
+static const int16_t PR_BRIGHT[] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+static const int16_t PR_SLEEP[] = {15, 30, 60, 120, 300, 600, 0};
+static const int16_t PR_WAKE[] = {5, 10, 15, 20, 30, 50, 80};
+static const int16_t PR_HAND[] = {0, 1, 2, 3, 5, 10};
+static const int16_t PR_AODOFF[] = {0, 30, 60, 300, 600, 1800};
+static const int16_t PR_PAGE[] = {0, 4, 8, 15, 30, 60};
+#define PR(a) a, (uint8_t)(sizeof(a) / sizeof(a[0]))
 static const MenuItem MENU[] = {
-  {"Auto bright", K_BOOL, 0, 1, ""},
-  {"Brightness", K_NUM, 1, 100, "%"},
-  {"Screen off", K_NUM, 0, 3600, "s"},
-  {"Page every", K_NUM, 0, 300, "s"},
-  {"Wake dist", K_NUM, 2, 100, "cm"},
-  {"Tap sensor", K_BOOL, 0, 1, ""},
-  {"AOD", K_BOOL, 0, 1, ""},
-  {"AOD off", K_NUM, 0, 3600, "s"},
-  {"Alert light", K_BOOL, 0, 1, ""},
-  {"Hand off", K_NUM, 0, 30, "s"},
-  {"Seconds", K_BOOL, 0, 1, ""},
-  {"Wake to main", K_BOOL, 0, 1, ""},
-  {"Pixel shift", K_BOOL, 0, 1, ""},
-  {"Google Home", K_QR, 0, 0, ""},
-  {"Back", K_EXIT, 0, 0, ""},
+  {I_BRIGHT, "Brightness", K_NUM, F_PLAIN, "%", nullptr, PR(PR_BRIGHT)},
+  {I_AUTOB, "Auto brightness", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_SLEEP, "Screen off after", K_NUM, F_DUR, "", "never", PR(PR_SLEEP)},
+  {I_WAKE, "Wake distance", K_NUM, F_PLAIN, "cm", nullptr, PR(PR_WAKE)},
+  {I_HAND, "Hand to sleep", K_NUM, F_DUR, "", "off", PR(PR_HAND)},
+  {I_AOD, "Always-on", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_AODOFF, "Always-on for", K_NUM, F_DUR, "", "stays", PR(PR_AODOFF)},
+  {I_PAGE, "Change page", K_NUM, F_DUR, "", "BOOT", PR(PR_PAGE)},
+  {I_TAP, "Tap sensor", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_SECS, "Show seconds", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_MAIN, "Wake to main", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_SHIFT, "Burn-in shift", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_ALERT, "Alert light", K_BOOL, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_QR, "Google Home", K_QR, F_PLAIN, "", nullptr, nullptr, 0},
+  {I_BACK, "Back", K_EXIT, F_PLAIN, "", nullptr, nullptr, 0},
 };
 static const int MENU_N = sizeof(MENU) / sizeof(MENU[0]);
 
 static int menuGet(int i) {
-  switch (i) {
-    case 0: return autoBright;
-    case 1: return (manualBright * 100 + 127) / 255;
-    case 2: return sleepSeconds;
-    case 3: return pageSeconds;
-    case 4: return wakeMm / 10;
-    case 5: return tapEnabled;
-    case 6: return aodEnabled;
-    case 7: return aodSeconds;
-    case 8: return thr.light;
-    case 9: return handOffSeconds;
-    case 10: return showSeconds;
-    case 11: return wakeToMain;
-    case 12: return pixelShift;
+  switch (MENU[i].id) {
+    case I_AUTOB: return autoBright;
+    case I_BRIGHT: return (manualBright * 100 + 127) / 255;
+    case I_SLEEP: return sleepSeconds;
+    case I_PAGE: return pageSeconds;
+    case I_WAKE: return wakeMm / 10;
+    case I_TAP: return tapEnabled;
+    case I_AOD: return aodEnabled;
+    case I_AODOFF: return aodSeconds;
+    case I_ALERT: return thr.light;
+    case I_HAND: return handOffSeconds;
+    case I_SECS: return showSeconds;
+    case I_MAIN: return wakeToMain;
+    case I_SHIFT: return pixelShift;
+    default: return 0;
   }
-  return 0;
 }
 
 static void menuSet(int i, int v) {
-  v = constrain(v, MENU[i].lo, MENU[i].hi);
-  switch (i) {
-    case 0: autoBright = v; break;
-    case 1: manualBright = max(1, v * 255 / 100); break;
-    case 2: sleepSeconds = v; break;
-    case 3: pageSeconds = v; break;
-    case 4: wakeMm = v * 10; break;
-    case 5: tapEnabled = v; break;
-    case 6: aodEnabled = v; break;
-    case 7: aodSeconds = v; break;
-    case 8: thr.light = v; break;
-    case 9: handOffSeconds = v; break;
-    case 10: setSeconds(v); break;
-    case 11: wakeToMain = v; break;
-    case 12: pixelShift = v; break;
+  switch (MENU[i].id) {
+    case I_AUTOB: autoBright = v; break;
+    case I_BRIGHT: manualBright = max(1, constrain(v, 1, 100) * 255 / 100); break;
+    case I_SLEEP: sleepSeconds = constrain(v, 0, 3600); break;
+    case I_PAGE: pageSeconds = constrain(v, 0, 300); break;
+    case I_WAKE: wakeMm = constrain(v, 2, 100) * 10; break;
+    case I_TAP: tapEnabled = v; break;
+    case I_AOD: aodEnabled = v; break;
+    case I_AODOFF: aodSeconds = constrain(v, 0, 3600); break;
+    case I_ALERT: thr.light = v; break;
+    case I_HAND: handOffSeconds = constrain(v, 0, 30); break;
+    case I_SECS: setSeconds(v); break;
+    case I_MAIN: wakeToMain = v; break;
+    case I_SHIFT: pixelShift = v; break;
+    default: break;
   }
 }
 
 static void menuSave(int i) {
-  switch (i) {
-    case 0: prefs.putBool("auto_b", autoBright); break;
-    case 1: prefs.putUChar("man_b", manualBright); break;
-    case 2: prefs.putUShort("sleep_s", sleepSeconds); break;
-    case 3: prefs.putUShort("page_s", pageSeconds); break;
-    case 4: prefs.putUShort("wake_mm", wakeMm); break;
-    case 5: prefs.putBool("tap", tapEnabled); break;
-    case 6: prefs.putBool("aod", aodEnabled); break;
-    case 7: prefs.putUShort("aod_s", aodSeconds); break;
-    case 8: prefs.putBool("t_light", thr.light); break;
-    case 9: prefs.putUChar("hand_s", handOffSeconds); break;
-    case 10: prefs.putBool("secs", showSeconds); break;
-    case 11: prefs.putBool("wake_main", wakeToMain); break;
-    case 12: prefs.putBool("shift", pixelShift); break;
+  switch (MENU[i].id) {
+    case I_AUTOB: prefs.putBool("auto_b", autoBright); break;
+    case I_BRIGHT: prefs.putUChar("man_b", manualBright); break;
+    case I_SLEEP: prefs.putUShort("sleep_s", sleepSeconds); break;
+    case I_PAGE: prefs.putUShort("page_s", pageSeconds); break;
+    case I_WAKE: prefs.putUShort("wake_mm", wakeMm); break;
+    case I_TAP: prefs.putBool("tap", tapEnabled); break;
+    case I_AOD: prefs.putBool("aod", aodEnabled); break;
+    case I_AODOFF: prefs.putUShort("aod_s", aodSeconds); break;
+    case I_ALERT: prefs.putBool("t_light", thr.light); break;
+    case I_HAND: prefs.putUChar("hand_s", handOffSeconds); break;
+    case I_SECS: prefs.putBool("secs", showSeconds); break;
+    case I_MAIN: prefs.putBool("wake_main", wakeToMain); break;
+    case I_SHIFT: prefs.putBool("shift", pixelShift); break;
+    default: break;
   }
 }
 
-static void menuValueText(int i, char *out, size_t n) {
-  int v = menuGet(i);
-  if (MENU[i].kind == K_BOOL) snprintf(out, n, "%s", v ? "on" : "off");
-  else if (v == 0 && i == 2) snprintf(out, n, "never");
-  else if (v == 0 && i == 3) snprintf(out, n, "BOOT");
-  else if (v == 0 && i == 7) snprintf(out, n, "stays");
-  else if (v == 0 && i == 9) snprintf(out, n, "off");
-  else snprintf(out, n, "%d%s", v, MENU[i].unit);
+// Index of the value among the item's presets; a value set from the app that is not a preset
+// counts as the one just before the next larger preset.
+static int presetPos(int i, int v) {
+  const MenuItem &m = MENU[i];
+  for (int k = 0; k < m.np; k++) if (m.presets[k] == v) return k;
+  return -1;
 }
+
+// The next preset after the current value (wraps).
+static int nextPreset(int i) {
+  const MenuItem &m = MENU[i];
+  int v = menuGet(i), k = presetPos(i, v);
+  if (k >= 0) return m.presets[(k + 1) % m.np];
+  for (int j = 0; j < m.np; j++) if (m.presets[j] > v && m.presets[j] != 0) return m.presets[j];
+  return m.presets[0];
+}
+
+// (Takes the row index: Arduino writes prototypes above the struct, so it can't be a parameter type.)
+static void fmtValue(int i, int v, char *out, size_t n) {
+  const MenuItem &m = MENU[i];
+  if (m.kind == K_BOOL) snprintf(out, n, "%s", v ? "on" : "off");
+  else if (v == 0 && m.zero) snprintf(out, n, "%s", m.zero);
+  else if (m.fmt == F_DUR) {
+    if (v >= 60 && v % 60 == 0) snprintf(out, n, "%d min", v / 60);
+    else snprintf(out, n, "%d s", v);
+  } else snprintf(out, n, "%d%s%s", v, m.unit[0] && m.unit[0] != '%' ? " " : "", m.unit);
+}
+
+static void menuValueText(int i, char *out, size_t n) { fmtValue(i, menuGet(i), out, n); }
 
 static void menuExit() {
   if (uiMode == UI_EDIT) menuSave(menuIndex);
@@ -557,14 +589,13 @@ static void onTaps(int n) {
     else if (n == 2) {
       const MenuItem &m = MENU[menuIndex];
       if (m.kind == K_BOOL) { menuSet(menuIndex, !menuGet(menuIndex)); menuSave(menuIndex); }
-      else if (m.kind == K_NUM) uiMode = UI_EDIT;
+      else if (m.kind == K_NUM) { editBefore = menuGet(menuIndex); uiMode = UI_EDIT; }
       else if (m.kind == K_QR) matterShowCode();
       else menuExit();
     }
   } else {
-    if (n == 1) menuSet(menuIndex, menuGet(menuIndex) + 1);
+    if (n == 1) menuSet(menuIndex, nextPreset(menuIndex));
     else if (n == 2) { menuSave(menuIndex); uiMode = UI_MENU; }
-    else menuSet(menuIndex, menuGet(menuIndex) - 5);
   }
 }
 
@@ -573,7 +604,7 @@ static void onHold(bool first) {
   uiDirty = true;
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
-  if (uiMode == UI_EDIT) menuSet(menuIndex, menuGet(menuIndex) + 1);  // +1 every 0.5 s = 2 per second
+  if (uiMode == UI_EDIT) { if (first) { menuSet(menuIndex, editBefore); uiMode = UI_MENU; } }  // hold = cancel
   else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK || uiMode == UI_QR) && first) menuExit();
 }
 
@@ -618,33 +649,71 @@ static void drawDev() {
   oled.sendBuffer();
 }
 
+// A small on/off switch (15x8) drawn in the current draw colour: filled with a hole on the right when on,
+// an outline with a dot on the left when off.
+static void drawSwitch(int x, int y, bool on) {
+  if (on) {
+    oled.drawRBox(x, y, 15, 8, 3);
+    uint8_t c = oled.getDrawColor();
+    oled.setDrawColor(c ? 0 : 1);
+    oled.drawBox(x + 9, y + 2, 4, 4);
+    oled.setDrawColor(c);
+  } else {
+    oled.drawRFrame(x, y, 15, 8, 3);
+    oled.drawBox(x + 2, y + 2, 4, 4);
+  }
+}
+
+// The gesture hint at the bottom of the menu screens.
+static void drawHint(const char *t) {
+  oled.drawHLine(0, 54, 128);
+  oled.setFont(u8g2_font_5x8_tr);
+  oled.drawStr((128 - oled.getStrWidth(t)) / 2, 63, t);
+}
+
 static void drawMenu() {
   char v[16];
   if (uiMode == UI_DEVASK || uiMode == UI_DEV) { drawDev(); return; }
   if (uiMode == UI_QR) { drawMatterCode(); return; }
   oled.clearBuffer();
   if (uiMode == UI_EDIT) {
+    // The value large, the presets as dots (the current one filled), and what each gesture does.
     const MenuItem &m = MENU[menuIndex];
-    drawHeader(m.name);
-    menuValueText(menuIndex, v, sizeof(v));
-    oled.setFont(u8g2_font_logisoso22_tf);
-    oled.drawStr((128 - oled.getStrWidth(v)) / 2, 42, v);
-    int w = (long)(menuGet(menuIndex) - m.lo) * 124 / max(1, m.hi - m.lo);
-    oled.drawFrame(0, 47, 128, 6);
-    oled.drawBox(2, 49, w, 2);
-    oled.setFont(u8g2_font_5x8_tr);
-    oled.drawStr(0, 63, "hold +  3x -5  2x save");
-  } else {
-    drawHeader("Settings");
     oled.setFont(u8g2_font_6x12_tr);
-    int first = constrain(menuIndex - 1, 0, max(0, MENU_N - 4));
-    for (int r = 0; r < 4 && first + r < MENU_N; r++) {
-      int i = first + r, y = 14 + 12 * (r + 1);
-      if (i == menuIndex) { oled.drawBox(0, y - 11, 128, 12); oled.setDrawColor(0); }
-      oled.drawStr(2, y - 2, MENU[i].name);
-      if (MENU[i].kind == K_BOOL || MENU[i].kind == K_NUM) { menuValueText(i, v, sizeof(v)); oled.drawStr(126 - oled.getStrWidth(v), y - 2, v); }
+    oled.drawStr(1, 10, m.name);
+    oled.drawHLine(0, 13, 128);
+    menuValueText(menuIndex, v, sizeof(v));
+    oled.setFont(u8g2_font_logisoso18_tf);
+    oled.drawStr((128 - oled.getStrWidth(v)) / 2, 38, v);
+    int k = presetPos(menuIndex, menuGet(menuIndex)), gap = min(12, 120 / max(1, (int)m.np));
+    int x0 = (128 - gap * (m.np - 1)) / 2;
+    for (int j = 0; j < m.np; j++) {
+      if (j == k) oled.drawDisc(x0 + j * gap, 46, 2);
+      else oled.drawPixel(x0 + j * gap, 46);
+    }
+    drawHint("1x next  2x save  hold back");
+  } else {
+    // Three rows, the selected one inverted; a scroll bar on the right; position top right.
+    oled.setFont(u8g2_font_6x12_tr);
+    oled.drawStr(1, 10, "Settings");
+    snprintf(v, sizeof(v), "%d/%d", menuIndex + 1, MENU_N);
+    oled.drawStr(127 - oled.getStrWidth(v), 10, v);
+    oled.drawHLine(0, 13, 128);
+    const int ROWS = 3;
+    int first = constrain(menuIndex - 1, 0, max(0, MENU_N - ROWS));
+    for (int r = 0; r < ROWS && first + r < MENU_N; r++) {
+      int i = first + r, top = 15 + 13 * r;
+      if (i == menuIndex) { oled.drawRBox(0, top, 123, 13, 2); oled.setDrawColor(0); }
+      oled.drawStr(3, top + 10, MENU[i].name);
+      if (MENU[i].kind == K_BOOL) drawSwitch(105, top + 3, menuGet(i));
+      else if (MENU[i].kind == K_NUM) { menuValueText(i, v, sizeof(v)); oled.drawStr(120 - oled.getStrWidth(v), top + 10, v); }
+      else if (MENU[i].kind == K_QR) oled.drawStr(114, top + 10, ">");
       oled.setDrawColor(1);
     }
+    int th = max(4, 38 * ROWS / MENU_N), ty = 15 + (38 - th) * menuIndex / max(1, MENU_N - 1);
+    oled.drawVLine(126, 15, 38);
+    oled.drawBox(125, ty, 3, th);
+    drawHint("1x next  2x open  hold exit");
   }
   oled.sendBuffer();
 }
@@ -832,22 +901,50 @@ static void upstreamLoop(void *) {
 
 static int pageCount() { return ghomeCount ? 4 : 3; }
 
+// Page change: the old page slides out to the left as the new one comes in from the right
+// (the standard easing curve, 300 ms). lastFrame is what the panel shows now.
+static uint8_t lastFrame[1024], slideFrom[1024];
+static uint32_t slideAt = 0;
+static bool sliding = false;
+static const uint16_t SLIDE_MS = 300;
+static float easeStandard(float x);
+
 // Next OLED page: a short press of BOOT, the app, or the auto-rotate timer.
 static void nextPage() {
   Guard g;
+  if (screenOn && uiMode == UI_PAGES && fadeDir == 0) { memcpy(slideFrom, lastFrame, sizeof(lastFrame)); slideAt = millis(); sliding = true; }
   page = (page + 1) % pageCount();
   pageAt = millis();
   uiDirty = true;
 }
 
+// 8x8 status icons (XBM, bit 0 = left pixel).
+static const uint8_t IC_WIFI[] = {0x3C, 0x42, 0x99, 0x24, 0x00, 0x18, 0x18, 0x00};
+static const uint8_t IC_CAM[] = {0x00, 0x1C, 0xFF, 0x99, 0xA5, 0x99, 0xFF, 0x00};
+static const uint8_t IC_CLOUD[] = {0x00, 0x18, 0x64, 0x82, 0x81, 0x81, 0x7E, 0x00};
+static const uint8_t IC_ALERT[] = {0x18, 0x24, 0x5A, 0x5A, 0x81, 0x99, 0xFF, 0x00};
+
+// Pages in the bar under the header (0 = no bar); set while a page is drawn.
+static int hdrPages = 0;
+
+// Title on the left, status icons on the right (alert, cloud link, camera, Wi-Fi; a crossed Wi-Fi when
+// the home network is down), a line under it, and on the pages a thicker piece of that line marking
+// which page this is.
 static void drawHeader(const char *title) {
   oled.setFont(u8g2_font_6x12_tr);
   oled.drawStr(1, 10, title);
-  // status icons on the right: W = home Wi-Fi, C = camera, ! = alert
-  char s[8];
-  snprintf(s, sizeof(s), "%c%c%c", WiFi.status() == WL_CONNECTED ? 'W' : '-', camOnline ? 'C' : '-', activeAlerts ? '!' : ' ');
-  oled.drawStr(127 - oled.getStrWidth(s), 10, s);
+  int x = 120;
+  oled.drawXBMP(x, 2, 8, 8, IC_WIFI);
+  if (WiFi.status() != WL_CONNECTED) oled.drawLine(x, 9, x + 7, 2);
+  x -= 10;
+  if (camOnline) { oled.drawXBMP(x, 2, 8, 8, IC_CAM); x -= 10; }
+  if (cloudUp) { oled.drawXBMP(x, 2, 8, 8, IC_CLOUD); x -= 10; }
+  if (activeAlerts) oled.drawXBMP(x, 2, 8, 8, IC_ALERT);
   oled.drawHLine(0, 13, 128);
+  if (hdrPages > 1) {
+    int w = 128 / hdrPages;
+    oled.drawBox(page * w, 12, w, 2);
+  }
 }
 
 // ---------- main page and always-on display content, drawable in parts ----------
@@ -1412,6 +1509,7 @@ static void drawOled() {
   } else {
     if (pageSeconds && millis() - pageAt > pageSeconds * 1000UL) nextPage();
     if (page >= pageCount()) page = 0;  // the Google Home page went away
+    hdrPages = pageCount();
     char s[40];
     switch (page) {
       case 0:
@@ -1440,13 +1538,29 @@ static void drawOled() {
         drawHeader("Google Home");
         oled.setFont(u8g2_font_6x12_tf);
         for (int i = 0; i < ghomeCount && i < 4; i++) {
-          snprintf(s, sizeof(s), "%-15.15s %s", ghome[i].name, !ghome[i].online ? "--" : ghome[i].on ? "ON" : "off");
+          snprintf(s, sizeof(s), "%.17s", ghome[i].name);
           oled.drawUTF8(0, 26 + i * 12, s);
+          if (!ghome[i].online) oled.drawStr(112, 26 + i * 12, "--");
+          else drawSwitch(112, 18 + i * 12, ghome[i].on);
         }
       }
     }
   }
+  hdrPages = 0;
   burnInShift();
+  if (sliding) {
+    float p = (millis() - slideAt) / (float)SLIDE_MS;
+    if (p >= 1) sliding = false;
+    else {
+      int sh = lroundf(easeStandard(p) * 128);
+      uint8_t *b = oled.getBufferPtr(), row[128];
+      for (int pg = 0; pg < 8; pg++) {
+        memcpy(row, b + pg * 128, 128);
+        for (int x = 0; x < 128; x++) b[pg * 128 + x] = x < 128 - sh ? slideFrom[pg * 128 + x + sh] : row[x - (128 - sh)];
+      }
+    }
+  }
+  memcpy(lastFrame, oled.getBufferPtr(), sizeof(lastFrame));
   oled.sendBuffer();
 }
 
@@ -3013,7 +3127,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (uiDirty || now - lastOled > (secAnimating() ? 25u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() || sliding ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();

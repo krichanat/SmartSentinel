@@ -52,7 +52,7 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
   - Cover it to tap, or hold your finger on it.
   - Pages: 1 tap = next page, 2 taps = AOD, 3 taps = on-screen settings menu.
   - Menu: 1 tap = next item, 2 taps = toggle or edit, hold = exit.
-  - Editing a number: hold = +2 per second, 1 tap = +1, 3 taps = −5, 2 taps = save.
+  - Editing a value: 1 tap = next preset (the same presets as the app), 2 taps = save, hold = cancel.
 - **Distance sensor (VL53L0X):** a hand closer than 10 cm wakes the screen. Holding it there for 2 s turns the screen off. Both values can be changed.
 - **BOOT button:** short press = next page, hold 1 s = show the pairing code.
 

@@ -94,6 +94,12 @@
 - `crash_run` ใน NVS นับรีเซ็ตจากแครช ถ้าครบ 3 ข้าม Matter (safe mode) และล้างค่าเมื่อทำงานได้ 2 นาที
 - `drawMatterCode()`: วาด QR ด้วย `esp_qrcode_generate` บนสี่เหลี่ยมสว่าง (สแกนเนอร์ต้องการโมดูลดำบนพื้นขาว) พร้อมรหัส 11 หลัก
 
+### UI บนจอ OLED
+- `drawHeader()`: ชื่อหน้าซ้าย ไอคอน XBM 8×8 ขวา (`IC_WIFI`, `IC_CAM`, `IC_CLOUD`, `IC_ALERT`) เส้นใต้หัว และถ้า `hdrPages > 1` จะวาดช่วงหนาบอกหน้าปัจจุบัน
+- เปลี่ยนหน้าแบบเลื่อน: `drawOled()` เก็บภาพล่าสุดที่ส่งจอไว้ใน `lastFrame` พอ `nextPage()` ถูกเรียกจะคัดลอกไป `slideFrom` แล้ว 300 ms ต่อจากนั้นประกอบภาพทีละคอลัมน์ (บัฟเฟอร์ U8g2 เป็น 8 แถว × 128 ไบต์ ไบต์ละ 8 พิกเซลแนวตั้ง จึงเลื่อนแนวนอนได้ด้วยการย้ายไบต์) ระยะเลื่อน = `easeStandard(p) × 128` ระหว่างนี้ loop วาดทุก 20 ms
+- เมนู: `MENU[]` มี `ItemId` แยกจากลำดับ เลยเรียงใหม่ได้โดยไม่ต้องแก้ `menuGet/menuSet/menuSave` ค่าตัวเลขมี `presets` ตรงกับแอป `nextPreset()` หาค่าถัดไป (ค่าที่ไม่อยู่ในรายการข้ามไปตัวที่มากกว่าตัวแรก) กดค้างในหน้าปรับค่าคืนค่า `editBefore`
+- `drawSwitch()` วาดสวิตช์ 15×8 ด้วยสีวาดปัจจุบัน ใช้ได้ทั้งในแถวปกติและแถวที่กลับสี; `drawHint()` เขียนคำแนะนำท่าแตะด้านล่าง
+
 ### Google Home แบบคลาวด์ (`cloudTask`, core 0) และ `cloud/src/index.js`
 - `cloudTask` ใช้ `esp_transport_ssl` + `esp_transport_ws` ของ ESP-IDF เปิด wss ไปที่ `SENTINEL_CLOUD_HOST/hub` พร้อม `Authorization: Bearer SENTINEL_CLOUD_KEY` ตรวจใบรับรองด้วย certificate bundle
 - ส่ง `{"state":{...}}` ทุกครั้งที่ค่าเปลี่ยน (เช็กทุก 5 วิ), ส่ง `ping` ทุก 30 วิ, ถ้าไม่ได้ยินอะไรเกิน 75 วิจะต่อใหม่
@@ -235,5 +241,11 @@
 - **`devices/`**: `SegmentedListItem` + สวิตช์ และตัวเลือกสีไฟ RGB ด้วย `FilledIconToggleButton`
 - **`alerts/AlertsScreen.kt`**: `RangeSlider` ตั้งช่วงอุณหภูมิ/ความชื้น และประวัติ event
 - **`settings/`**: จับคู่, ที่อยู่ในบ้าน/นอกบ้าน, แจ้งเตือน, ภาษา (`LocaleManager` ของ API 33) และหน้า `PairScreen`
+- **`settings/HubDisplayScreen.kt`**: หน้า "จอของตัวหลัก", `AodScreen` และ `HubWeatherScreen` (route `HubDisplayRoute`, `AodRoute`, `HubWeatherRoute`)
+  - ทำตาม Android settings guidelines: ภาพประกอบด้านบน (`OledPreview` วาดด้วย Text ตัวอักษร monospace สีขาวบนดำ สัดส่วน 2:1 เท่าจอ), `MainSwitch` (สวิตช์หลักทั้งแถว `toggleable` role Switch), กลุ่มมีหัวข้อ, `Footer` ใต้เส้นแบ่ง
+  - `ChoiceDialog`: radio dialog ของ Android แตะแล้วเลือกและปิดทันที ตัวเลือกอยู่ใน `SLEEP_CHOICES`, `HAND_CHOICES`, `PAGE_CHOICES`, `AOD_OFF_CHOICES` ถ้าค่าปัจจุบันไม่อยู่ในรายการ (ตั้งจากที่อื่น) จะใส่เพิ่มให้เห็น
+  - `WakeSheet`: ModalBottomSheet วาดแถบระยะด้วย `Canvas` (ระยะที่ตั้ง = สี primary, ค่าที่วัดได้ = เส้น tertiary) ค่าอัปเดตตามรอบ poll ของแอป (2 วิ)
+  - ขั้นสูง: `advanced` เก็บใน `rememberSaveable` กางในหน้าเดิม
+  - `HubScreenSettings.kt` เหลือแค่ตัวช่วยที่ใช้ร่วมกัน: `HubItem`, `HubToggle` (icon เป็น null ได้, ปิดได้ด้วย `enabled`), `HoursDialog`, `CalibrationSheet`
 - **`Labels.kt`**: แปลง event type เป็นข้อความไทย/อังกฤษ
 - ข้อความทั้งหมดอยู่ใน `res/values/strings.xml` (EN) และ `res/values-th/strings.xml` (TH)

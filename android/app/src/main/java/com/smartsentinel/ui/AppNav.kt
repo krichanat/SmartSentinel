@@ -72,6 +72,9 @@ import kotlin.reflect.KClass
 @Serializable object PairRoute
 @Serializable data class HistoryRoute(val metric: String = "temp")
 @Serializable object GoogleHomeRoute
+@Serializable object HubDisplayRoute
+@Serializable object AodRoute
+@Serializable object HubWeatherRoute
 
 private data class TopLevel(val route: Any, val cls: KClass<*>, val label: Int, val icon: ImageVector, val selectedIcon: ImageVector)
 
@@ -89,6 +92,9 @@ class Nav(private val c: NavHostController) {
     fun camera() = c.navigate(CameraRoute) { launchSingleTop = true }
     fun devices() = c.navigate(DevicesRoute) { launchSingleTop = true }
     fun googleHome() = c.navigate(GoogleHomeRoute) { launchSingleTop = true }
+    fun hubDisplay() = c.navigate(HubDisplayRoute) { launchSingleTop = true }
+    fun aod() = c.navigate(AodRoute) { launchSingleTop = true }
+    fun weather() = c.navigate(HubWeatherRoute) { launchSingleTop = true }
     fun tab(route: Any) = c.navigate(route) {
         popUpTo(c.graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
@@ -156,6 +162,9 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
                     composable<PairRoute> { Dest(this) { PairScreen(vm, nav) } }
                     composable<HistoryRoute> { e -> Dest(this) { com.smartsentinel.ui.history.HistoryScreen(vm, nav, e.toRoute<HistoryRoute>().metric) } }
                     composable<GoogleHomeRoute> { Dest(this) { com.smartsentinel.ui.ghome.GoogleHomeScreen(vm, nav) } }
+                    composable<HubDisplayRoute> { Dest(this) { com.smartsentinel.ui.settings.HubDisplayScreen(vm, nav) } }
+                    composable<AodRoute> { Dest(this) { com.smartsentinel.ui.settings.AodScreen(vm, nav) } }
+                    composable<HubWeatherRoute> { Dest(this) { com.smartsentinel.ui.settings.HubWeatherScreen(vm, nav) } }
                 }
             }
         }

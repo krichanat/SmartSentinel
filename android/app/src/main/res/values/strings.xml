@@ -198,7 +198,7 @@
         <item quantity="other">%d calibration points</item>
     </plurals>
     <string name="screen_tap">Tap the light sensor</string>
-    <string name="screen_tap_desc">1 tap = next page, 2 = AOD, 3 = on-screen settings (there: 1 = next, 2 = select, hold = exit)</string>
+    <string name="screen_tap_desc">1 tap = next page, 2 = AOD, 3 = on-screen settings (there: 1 = next, 2 = open, hold = exit)</string>
     <string name="section_aod">Always-on display</string>
     <string name="aod">Always-on display</string>
     <string name="aod_desc">When the screen turns off, keep showing a dim summary</string>
@@ -326,4 +326,42 @@
     <string name="pm_source">Outdoors, from Open-Meteo</string>
     <string name="now">Now</string>
     <string name="today">Today</string>
+    <string name="dur_sec">%1$d sec</string>
+    <string name="dur_min">%1$d min</string>
+    <string name="state_off">Off</string>
+    <string name="display_on_always">Stays on</string>
+    <string name="after_dur">After %1$s</string>
+    <string name="every_dur">Every %1$s</string>
+    <string name="group_wake">Turn on when</string>
+    <string name="group_sleep">Turn off when</string>
+    <string name="group_more_pages">Other screens</string>
+    <string name="advanced">Advanced</string>
+    <string name="advanced_summary">Change page, seconds, wake to main page, burn-in protection</string>
+    <string name="wake_near">A hand comes near</string>
+    <string name="wake_near_line">Within %1$d cm · now %2$s</string>
+    <string name="dist_cm">%1$d&#160;cm</string>
+    <string name="screen_tap_short">Tap it instead of pressing BOOT</string>
+    <string name="sleep_nobody">Nobody is around</string>
+    <string name="sleep_hint">Counted from the last time someone was near or touched it.</string>
+    <string name="screen_hand_hint_short">How long a hand must stay in front of the distance sensor.</string>
+    <string name="page_hint">How often the hub moves to its next page by itself.</string>
+    <string name="brightness">Brightness</string>
+    <string name="display_footer">OLED panels wear out when the same picture stays on for a long time. The screen turns itself off when nobody is around and moves the picture a little to last longer.</string>
+    <string name="page_main">Main page</string>
+    <string name="page_weather">Weather page</string>
+    <string name="page_network">Network page</string>
+    <string name="page_ghome">Google Home page</string>
+    <string name="preview_desc">Drawing of what the hub’s screen shows</string>
+    <string name="preview_aod_desc">Drawing of the always-on display</string>
+    <string name="aod_use">Use always-on display</string>
+    <string name="aod_show">Show</string>
+    <string name="aod_when">When</string>
+    <string name="aod_off_hint_short">How long the dim summary stays before the screen goes fully dark.</string>
+    <string name="aod_footer">When nobody is around, the screen dims and shows only what you picked instead of turning off. Outside these hours it turns off as usual.</string>
+    <string name="wake_sheet_body">The screen turns on when something comes within this distance. Hold out a hand: the reading below follows it.</string>
+    <string name="distance_now">Measured now</string>
+    <string name="wake_when">Turn on closer than</string>
+    <string name="legend_range">Turn-on range</string>
+    <string name="legend_now">Hand or object now</string>
+    <string name="wake_bar_desc">Distance bar: turns on within %1$d cm, something at %2$s cm now</string>
 </resources>
