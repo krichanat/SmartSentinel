@@ -158,9 +158,14 @@
 - `settings/WeatherSettings.kt`: "ใช้ตำแหน่งของโทรศัพท์" ใช้ `LocationManager.getCurrentLocation` (ตำแหน่งคร่าวๆ) แล้วตั้งชื่อด้วย `Geocoder` แบบ listener (API 33)
 
 ### Google Home (`ghome/GoogleHomeBridge.kt`)
-- อินเทอร์เฟซ `status` / `devices` / `setOn`
-- ตอนนี้มี `UnavailableHomeBridge` (ยังไม่ได้ตั้ง SDK) กับ `DemoHomeBridge`
-- พอได้ SDK มาแล้วก็แค่เพิ่มคลาสจริงอีกตัว (ขั้นตอนอยู่ใน README ข้อ 6)
+- อินเทอร์เฟซ `status` / `devices` / `setOn` / `attach` / `connect`
+- `SdkHomeBridge.kt` ตัวจริง ใช้ Google Home APIs 1.12:
+  - `Home.getClient` กับ `FactoryRegistry` ที่ลงทะเบียนเฉพาะ trait `OnOff` และชนิดอุปกรณ์ที่ใช้ (ไฟ ปลั๊ก สวิตช์ แอร์ เซ็นเซอร์)
+  - `hasPermissions()` → สถานะ READY / NEEDS_PERMISSION / ERROR
+  - `devices()` + `rooms()` + `types()` ของแต่ละเครื่อง → `HomeDevice` (ชื่อ ห้อง ชนิด เปิด/ปิด ออนไลน์)
+  - `setOn` เรียก `OnOff.on()` / `off()` ของเครื่องนั้น
+  - `MainActivity` เรียก `attach` ตอน onCreate เพื่อให้เปิดหน้ายินยอมของ Google ได้ ปุ่ม "เชื่อม Google Home" เรียก `requestPermissions(FORCE_LAUNCH)`
+- `DemoHomeBridge` ใช้ในโหมดเดโม
 
 ### แจ้งเตือนและเบื้องหลัง
 - **`notify/AlertNotifier.kt`**: ช่องแจ้งเตือน "alerts" (สำคัญ) กับ "monitor" (เงียบ สำหรับ service)

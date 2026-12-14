@@ -12,7 +12,6 @@ import android.graphics.Paint
 import android.graphics.Shader
 import com.smartsentinel.ghome.DemoHomeBridge
 import com.smartsentinel.ghome.GoogleHomeBridge
-import com.smartsentinel.ghome.UnavailableHomeBridge
 import com.smartsentinel.notify.AlertNotifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +47,8 @@ class HubRepository(
     private val discovery: HubDiscovery,
     private val notifier: AlertNotifier,
     private val scope: CoroutineScope,
+    /** The real Google Home connection (Google Home APIs); demo mode swaps in sample devices. */
+    val googleHome: GoogleHomeBridge,
 ) {
     val settings: StateFlow<Settings> = store.settings.stateIn(scope, SharingStarted.Eagerly, Settings())
 
@@ -63,10 +64,9 @@ class HubRepository(
     private val _discovered = MutableStateFlow<Set<String>>(emptySet())
     val discovered: StateFlow<Set<String>> = _discovered.asStateFlow()
 
-    private val realHome: GoogleHomeBridge = UnavailableHomeBridge()
     private val demoHome = DemoHomeBridge()
-    val home: StateFlow<GoogleHomeBridge> = settings.map { if (it.demo) demoHome else realHome }
-        .stateIn(scope, SharingStarted.Eagerly, realHome)
+    val home: StateFlow<GoogleHomeBridge> = settings.map { if (it.demo) demoHome else googleHome }
+        .stateIn(scope, SharingStarted.Eagerly, googleHome)
 
     private val watchers = MutableStateFlow(0)
     private val foregroundWatchers = MutableStateFlow(0)

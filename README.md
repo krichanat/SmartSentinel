@@ -165,7 +165,19 @@ Setup:
 4. Google Home Developer Console → Cloud-to-cloud: client ID and secret, Authorization URL `https://<worker>/oauth/authorize`, Token URL `https://<worker>/oauth/token`, Fulfillment URL `https://<worker>/smarthome`.
 5. Google Home app → Add → Works with Google → search for the integration (shown as "[test]") → type the link code.
 
-The older `GoogleHomeBridge` (Google Home APIs, mirrors other Google Home devices to the hub screen) still needs that SDK, which Google only provides after registration at <https://developers.home.google.com/apis/android>.
+**Report State.** The Worker also pushes state changes to Google's HomeGraph, so Google Home shows live values without polling:
+
+1. Google Cloud console (same project) → enable the HomeGraph API → create a service account (no role needed).
+2. Make a key pair locally (`openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout key.pem -out cert.pem -subj /CN=homegraph`), upload `cert.pem` under the service account's Keys → Add key → Upload existing key.
+3. `npx wrangler secret put HG_KEY` with the private key (PKCS#8 PEM) and `HG_EMAIL` with the service account email.
+
+**Controlling Google Home from the app** (Google Home APIs 1.12, `ghome/SdkHomeBridge.kt`):
+
+1. `tools/get-home-sdk.sh` downloads the SDK (not on Google Maven) into `android/third_party/home-sdk`. Downloading means agreeing to the Terms of Service for Google Home Developers.
+2. Google Cloud console → Google Auth Platform: External audience in Testing, add your Google account as a test user, then an **Android** OAuth client with package `com.smartsentinel` and the SHA-1 of the key that signs the APK (`keytool -list -v -keystore ~/.android/debug.keystore`).
+3. In the app: Google Home → **Connect Google Home** → pick the account and the home. The app lists that home's lights, plugs and switches and switches them.
+
+While the app is unverified only test users (up to 100) can connect; anyone else sees "Access blocked".
 
 ## License
 

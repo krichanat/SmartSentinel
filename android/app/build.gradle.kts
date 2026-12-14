@@ -73,7 +73,11 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("com.patrykandpatrick.vico:compose-m3:3.4.0")
-    implementation("com.google.android.gms:play-services-home:16.0.0")
+    // Google Home APIs 1.12 (also carries the Matter commissioning API used by the Google Home screen).
+    implementation("com.google.android.gms:play-services-home:17.12.0")
+    implementation("com.google.android.gms:play-services-home-types:17.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")

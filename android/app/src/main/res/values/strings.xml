@@ -56,7 +56,7 @@
     <string name="gh_mirrored">These states also show on the hub’s screen.</string>
     <string name="gh_not_set_up_short">Not connected yet. See Devices.</string>
     <string name="gh_not_set_up_title">Google Home isn’t connected</string>
-    <string name="gh_not_set_up_body">Connecting needs a one-time setup by the developer: download the Google Home APIs SDK, register this app’s package and signing key in Google Cloud, and add your Google account as a test user. The steps are in the project README.</string>
+    <string name="gh_not_set_up_body">Connect your Google account to see and switch the lights, plugs and switches in your Google Home here.</string>
 
     <string name="take_snapshot">Save photo</string>
     <string name="snapshot_saved">Saved to Pictures/Smart Sentinel</string>
@@ -294,4 +294,10 @@
     <string name="gh_reset_title">Reset Google Home link?</string>
     <string name="gh_reset_body">The hub leaves every Matter home it is in and restarts. Wi-Fi and settings stay. Remove it in the Google Home app too if it is listed there.</string>
     <string name="gh_reset_confirm">Reset</string>
+    <string name="gh_connect">Connect Google Home</string>
+    <string name="gh_change_access">Change access</string>
+    <string name="gh_control_title">Control your Google Home</string>
+    <string name="gh_control_ready">Connected · %1$d devices</string>
+    <string name="gh_unavailable">This phone can’t use the Google Home APIs. Update Google Play services and try again.</string>
+    <string name="gh_matter_title">The hub as a Matter device</string>
 </resources>

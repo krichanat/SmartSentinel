@@ -4,6 +4,7 @@ import android.app.Application
 import com.smartsentinel.data.HubDiscovery
 import com.smartsentinel.data.HubRepository
 import com.smartsentinel.data.SettingsStore
+import com.smartsentinel.ghome.SdkHomeBridge
 import com.smartsentinel.notify.AlertNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,6 @@ class SentinelApp : Application() {
         super.onCreate()
         val notifier = AlertNotifier(this).also { it.createChannels() }
         settings = SettingsStore(this)
-        repository = HubRepository(settings, HubDiscovery(this), notifier, scope)
+        repository = HubRepository(settings, HubDiscovery(this), notifier, scope, SdkHomeBridge(this, scope))
     }
 }

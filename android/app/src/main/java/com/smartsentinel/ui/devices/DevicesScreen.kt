@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartsentinel.R
 import com.smartsentinel.data.Link
 import com.smartsentinel.ghome.GoogleHomeBridge
+import com.smartsentinel.ui.ghome.GoogleHomeConnect
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
@@ -117,6 +118,7 @@ fun DevicesScreen(vm: SentinelViewModel, nav: Nav) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 8.dp),
                                 )
+                                GoogleHomeConnect(homeStatus, vm::connectHome, Modifier.padding(top = 16.dp))
                             }
                         }
                     }

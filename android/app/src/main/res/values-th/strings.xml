@@ -55,7 +55,7 @@
     <string name="gh_mirrored">สถานะพวกนี้ขึ้นบนจอของตัวหลักด้วย</string>
     <string name="gh_not_set_up_short">ยังไม่ได้เชื่อม ดูที่หน้าอุปกรณ์</string>
     <string name="gh_not_set_up_title">ยังไม่ได้เชื่อม Google Home</string>
-    <string name="gh_not_set_up_body">ต้องตั้งค่าครั้งแรกฝั่งนักพัฒนาก่อน: ดาวน์โหลด Google Home APIs SDK, ลงทะเบียนแพ็กเกจและคีย์เซ็นของแอปใน Google Cloud แล้วเพิ่มบัญชี Google เป็น test user ขั้นตอนอยู่ใน README ของโปรเจกต์</string>
+    <string name="gh_not_set_up_body">เชื่อมบัญชี Google เพื่อดูและเปิด/ปิดไฟ ปลั๊ก และสวิตช์ใน Google Home ของคุณได้จากที่นี่</string>
 
     <string name="take_snapshot">บันทึกรูป</string>
     <string name="snapshot_saved">บันทึกไว้ที่ Pictures/Smart Sentinel แล้ว</string>
@@ -293,4 +293,10 @@
     <string name="gh_reset_title">รีเซ็ตการเชื่อม Google Home ไหม</string>
     <string name="gh_reset_body">ตัวหลักจะออกจากบ้าน Matter ทุกบ้านแล้วรีสตาร์ต Wi-Fi และการตั้งค่ายังอยู่ ถ้าในแอป Google Home ยังมีอุปกรณ์นี้อยู่ ให้นำออกที่นั่นด้วย</string>
     <string name="gh_reset_confirm">รีเซ็ต</string>
+    <string name="gh_connect">เชื่อม Google Home</string>
+    <string name="gh_change_access">เปลี่ยนสิทธิ์</string>
+    <string name="gh_control_title">คุม Google Home ของคุณ</string>
+    <string name="gh_control_ready">เชื่อมแล้ว · %1$d อุปกรณ์</string>
+    <string name="gh_unavailable">มือถือเครื่องนี้ใช้ Google Home APIs ไม่ได้ ลองอัปเดต Google Play services แล้วลองใหม่</string>
+    <string name="gh_matter_title">ตัวหลักแบบอุปกรณ์ Matter</string>
 </resources>

@@ -18,6 +18,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Google Home APIs: the consent screen is launched through this activity, so register before it starts.
+        app.repository.googleHome.attach(this)
         // Alerts are the point of the app, so ask for notifications up front (Android 13 runtime permission).
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         // Resume background monitoring if the user had it on (e.g. after the app was updated).

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.AlertDialog
@@ -50,6 +51,8 @@ import com.google.android.gms.home.matter.Matter
 import com.google.android.gms.home.matter.commissioning.CommissioningRequest
 import com.smartsentinel.R
 import com.smartsentinel.data.MatterInfo
+import com.smartsentinel.ghome.GoogleHomeBridge
+import com.smartsentinel.ui.devices.HomeDevicesList
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
@@ -68,6 +71,9 @@ fun matterCodeText(code: String) = if (code.length == 11) "${code.take(4)}-${cod
 fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
     val state by vm.state.collectAsStateWithLifecycle()
     val m = state?.matter ?: MatterInfo()
+    val bridge by vm.home.collectAsStateWithLifecycle()
+    val homeStatus by bridge.status.collectAsStateWithLifecycle()
+    val homeDevices by bridge.devices.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val snackbar = LocalSnackbar.current
@@ -104,6 +110,23 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Part 1: this app controls the devices already in the user's Google Home (Google Home APIs).
+                Text(stringResource(R.string.gh_control_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                if (homeStatus == GoogleHomeBridge.Status.READY) {
+                    Text(
+                        stringResource(R.string.gh_control_ready, homeDevices.size),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (homeDevices.isEmpty()) Text(stringResource(R.string.gh_no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else HomeDevicesList(homeDevices) { id, on -> vm.setHomeDevice(id, on) }
+                } else {
+                    Text(stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyLarge)
+                }
+                GoogleHomeConnect(homeStatus, vm::connectHome)
+
+                // Part 2: the hub itself as a Matter device in Google Home.
+                Text(stringResource(R.string.gh_matter_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
                 Card(
                     colors = if (m.commissioned) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
                     else CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -165,6 +188,33 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
                 Text(stringResource(R.string.gh_need_hub), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(R.string.gh_remove), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/**
+ * The account button for the Google Home APIs: a filled "Connect" button before access is granted,
+ * an outlined "Change access" (pick another home or account) after, and a short note when this
+ * phone's Google Play services can't run the APIs.
+ */
+@Composable
+fun GoogleHomeConnect(status: GoogleHomeBridge.Status, onConnect: () -> Unit, modifier: Modifier = Modifier) {
+    when (status) {
+        GoogleHomeBridge.Status.READY -> OutlinedButton(onClick = onConnect, modifier = modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Link, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.gh_change_access))
+        }
+        GoogleHomeBridge.Status.ERROR -> Text(
+            stringResource(R.string.gh_unavailable),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = modifier,
+        )
+        else -> Button(onClick = onConnect, modifier = modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Link, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.gh_connect))
         }
     }
 }
