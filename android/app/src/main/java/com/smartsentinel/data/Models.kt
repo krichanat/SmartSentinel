@@ -155,6 +155,8 @@ data class Display(
     /** Seconds to hold the light sensor on a page to open the power menu, and to hold there to confirm. */
     val powerHold: Int = 3,
     val powerConfirm: Int = 3,
+    /** In the power menu a hand closer than this to the distance sensor confirms, like holding the light sensor. */
+    val powerTofMm: Int = 200,
     val pageSeconds: Int = 4,
     val page: Int = 0,
     val on: Boolean = true,

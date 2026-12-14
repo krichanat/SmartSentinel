@@ -478,4 +478,8 @@
     <string name="iqair_key_help">ขอคีย์ Community ได้ฟรี: เข้าสู่ระบบที่ iqair.com เปิด Dashboard แล้วไปที่ API แล้วสร้างคีย์ จากนั้นวางคีย์ที่นี่ คีย์เก็บไว้ที่ตัวหลักเท่านั้น</string>
     <string name="iqair_key_field">API key</string>
     <string name="iqair_remove">ลบ</string>
+    <string name="power_tof">ระยะมือ</string>
+    <string name="power_tof_desc">ยกมือเข้าใกล้เซนเซอร์ระยะไม่เกิน %1$d ซม. เพื่อยืนยัน</string>
+    <string name="power_tof_hint">ในเมนูพลังงาน ยกมือเข้าใกล้เซนเซอร์ระยะในระยะนี้ จะนับเหมือนกดค้างที่เซนเซอร์แสง ยิ่งไกลยิ่งไม่ต้องเข้าใกล้มาก แต่ถ้าไกลเกินไป คนเดินผ่านอาจทำให้เริ่มนับได้</string>
+    <string name="cm_value">%1$d ซม.</string>
 </resources>

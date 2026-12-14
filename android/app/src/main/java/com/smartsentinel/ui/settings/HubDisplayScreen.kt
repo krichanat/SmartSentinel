@@ -28,6 +28,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.BrightnessHigh
@@ -116,6 +118,7 @@ private val SLEEP_CHOICES = listOf(15, 30, 60, 120, 300, 600, 0)
 private val HAND_CHOICES = listOf(0, 1, 2, 3, 5, 10)
 private val PAGE_CHOICES = listOf(0, 4, 8, 15, 30, 60)
 private val POWER_CHOICES = (1..10).toList()
+private val POWER_TOF_CHOICES = listOf(5, 10, 15, 20, 25, 30, 40, 50)  // cm
 private val AOD_OFF_CHOICES = listOf(0, 30, 60, 300, 600, 1800)
 
 @Composable
@@ -236,10 +239,12 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                 Column {
                     SectionHeader(stringResource(R.string.power_menu))
                     Column(Modifier.padding(horizontal = 16.dp)) {
-                        HubItem(0, 2, Icons.Filled.PowerSettingsNew, stringResource(R.string.power_open),
+                        HubItem(0, 3, Icons.Filled.PowerSettingsNew, stringResource(R.string.power_open),
                             stringResource(R.string.power_open_desc, duration(d.powerHold))) { dialog = "powerHold" }
-                        HubItem(1, 2, Icons.Filled.TouchApp, stringResource(R.string.power_confirm),
+                        HubItem(1, 3, Icons.Filled.TouchApp, stringResource(R.string.power_confirm),
                             stringResource(R.string.power_confirm_desc, duration(d.powerConfirm))) { dialog = "powerConfirm" }
+                        HubItem(2, 3, Icons.Filled.FrontHand, stringResource(R.string.power_tof),
+                            stringResource(R.string.power_tof_desc, (d.powerTofMm + 5) / 10)) { dialog = "powerTof" }
                     }
                 }
             }
@@ -283,6 +288,8 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
         "calibrate" -> CalibrationSheet(vm, d) { dialog = null }
         "powerHold" -> ChoiceDialog(stringResource(R.string.power_open), stringResource(R.string.power_open_hint), POWER_CHOICES, d.powerHold,
             { duration(it) }, { dialog = null }) { vm.display("powerHold" to it); dialog = null }
+        "powerTof" -> ChoiceDialog(stringResource(R.string.power_tof), stringResource(R.string.power_tof_hint), POWER_TOF_CHOICES, (d.powerTofMm + 5) / 10,
+            { stringResource(R.string.cm_value, it) }, { dialog = null }) { vm.display("powerTofMm" to it * 10); dialog = null }
         "powerConfirm" -> ChoiceDialog(stringResource(R.string.power_confirm), stringResource(R.string.power_confirm_hint), POWER_CHOICES, d.powerConfirm,
             { duration(it) }, { dialog = null }) { vm.display("powerConfirm" to it); dialog = null }
     }
@@ -596,7 +603,9 @@ internal fun ChoiceDialog(title: String, hint: String, choices: List<Int>, curre
             Column {
                 Text(hint, style = MaterialTheme.typography.bodyMedium)
                 HorizontalDivider(Modifier.padding(top = 16.dp))
-                Column(Modifier.selectableGroup().padding(vertical = 4.dp)) {
+                // Scrolls when the choices do not fit (the dialog's height is limited); weight keeps the
+                // dividers and the hint in view.
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).selectableGroup().padding(vertical = 4.dp)) {
                     all.forEach { v ->
                         Row(
                             Modifier.fillMaxWidth().height(48.dp).selectable(selected = v == current, role = Role.RadioButton) { onPick(v) },

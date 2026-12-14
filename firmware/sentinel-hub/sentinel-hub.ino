@@ -607,6 +607,9 @@ enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR, UI_POWER };
 // Power menu (see "Power menu" further down). Holding the light sensor (or the app's Tap button) on a page
 // for powerHoldS seconds opens it; holding for powerConfirmS seconds there runs the selected item.
 static uint8_t powerHoldS = 3, powerConfirmS = 3;  // 1..10, saved as "pw_hold" / "pw_conf"
+static uint16_t powerTofMm = 200;                  // a hand closer than this at the ToF confirms (50..500, "pw_tof")
+static bool pwNear = false;                        // a hand within powerTofMm (own streak, see the ToF step)
+static uint32_t pwNearSince = 0;
 static uint32_t holdBeganAt = 0;                   // start of the current hold, 0 = none
 static volatile uint32_t appHoldAt = 0;            // last hold message from the app, 0 = released
 static bool lightHeld = false;                     // a finger is on the light sensor, counted as a hold
@@ -926,7 +929,7 @@ static void powerTap() {
 }
 
 // A hand counts at the ToF after 0.8 s in front of it: tapping the light sensor next to it passes by quicker.
-static bool tofHand() { return tofOk && tofNear && millis() - tofNearSince >= 800; }
+static bool tofHand() { return tofOk && pwNear && millis() - pwNearSince >= 800; }
 
 static void powerTick(uint32_t) {
   // Its own clock: a tap earlier in this loop pass may have stamped pwInputAt after loop()'s `now`, and
@@ -2356,7 +2359,7 @@ static void fillState(JsonDocument &d) {
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain; disp["pixelShift"] = pixelShift;
-  disp["powerHold"] = powerHoldS; disp["powerConfirm"] = powerConfirmS;
+  disp["powerHold"] = powerHoldS; disp["powerConfirm"] = powerConfirmS; disp["powerTofMm"] = powerTofMm;
   disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo; disp["loopMs"] = max(loopMaxShown, loopMaxMs);
   JsonArray wl = disp["wakeLog"].to<JsonArray>();
   for (int i = 0; i < wakeLogN; i++) { JsonObject e = wl.add<JsonObject>(); e["at"] = wakeLog[i].at; e["what"] = wakeLog[i].what; }
@@ -2915,6 +2918,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   {
     Guard g;
     if (!in["powerHold"].isNull()) { powerHoldS = constrain(in["powerHold"].as<int>(), 1, 10); prefs.putUChar("pw_hold", powerHoldS); }
+    if (!in["powerTofMm"].isNull()) { powerTofMm = constrain(in["powerTofMm"].as<int>(), 50, 500); prefs.putUShort("pw_tof", powerTofMm); }
     if (!in["powerConfirm"].isNull()) { powerConfirmS = constrain(in["powerConfirm"].as<int>(), 1, 10); prefs.putUChar("pw_conf", powerConfirmS); }
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
     if (!in["tofFrom"].isNull()) { tofFrom = constrain(in["tofFrom"].as<int>(), 0, 1439); prefs.putUShort("tof_from", tofFrom); }
@@ -3817,6 +3821,7 @@ void setup() {
   sleepSeconds = prefs.getUShort("sleep_s", sleepSeconds);
   powerHoldS = constrain(prefs.getUChar("pw_hold", powerHoldS), 1, 10);
   powerConfirmS = constrain(prefs.getUChar("pw_conf", powerConfirmS), 1, 10);
+  powerTofMm = constrain(prefs.getUShort("pw_tof", powerTofMm), 50, 500);
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   showSeconds = prefs.getBool("secs", showSeconds);
@@ -3996,6 +4001,13 @@ void loop() {
         if (!streak) { streak = true; nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
         lastNear = now;
       } else if (farCount >= 2 || now - lastNear > 400) streak = false;  // was 1 s: felt like a hand stayed
+      // The power menu's own distance: the same strong-echo rule, ended 0.4 s after the last near reading.
+      {
+        static uint32_t pwLastNear = 0;
+        bool pn = valid && mm < powerTofMm && sig >= 0.5f;
+        if (pn) { if (!pwNear) pwNearSince = now; pwNear = true; pwLastNear = now; }
+        else if (now - pwLastNear > 400) pwNear = false;
+      }
       if (streak && !tofNear) tofNearSince = now;
       tofNear = streak;
       if (handLatch) { if (!streak) handLatch = false; }

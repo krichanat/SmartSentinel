@@ -232,7 +232,7 @@ fun GoogleHomeConnect(status: GoogleHomeBridge.Status, onConnect: () -> Unit, mo
  * device can get a name for the hub only (Google Home keeps its own). A row opens a dialog to change it.
  */
 @Composable
-private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Boolean, onSave: (String, String) -> Unit) {
+internal fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Boolean, onSave: (String, String) -> Unit) {
     var editing by remember { mutableStateOf<HomeDevice?>(null) }
     val byId = hub.associateBy { it.id }
     Text(stringResource(R.string.gh_names_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
@@ -276,7 +276,7 @@ private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, mic: Boo
                     Text(stringResource(R.string.gh_names_dialog_body, d.name))
                     OutlinedTextField(
                         value = text,
-                        onValueChange = { if (it.length <= 23) text = it },
+                        onValueChange = { if (it.length <= 17) text = it },
                         singleLine = true,
                         isError = !latin,
                         label = { Text(stringResource(R.string.gh_names_field)) },
