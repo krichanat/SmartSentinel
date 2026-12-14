@@ -631,6 +631,9 @@ static void goAod() {
 // finished, taps act straight away.
 static bool screenAsleep() { return !screenOn || fadeDir != 0 || morphDir != 0; }
 
+static volatile bool appTouch = false;   // the app's Tap button is pressed
+static volatile uint32_t appTouchAt = 0;
+
 static void onTaps(int n) {
   uiDirty = true;
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
@@ -1893,6 +1896,9 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["heap"] = ESP.getFreeHeap();
   d["cloud"] = !SENTINEL_CLOUD_HOST[0] ? "off" : cloudUp ? "up" : "down";
   d["matter"] = matterUp ? (Matter.isDeviceCommissioned() ? "home" : "ready") : crashRun >= 3 ? "safe_mode" : "off";
+  char adc[200];
+  voiceDiag(adc, sizeof(adc));
+  d["adc"] = adc;
   return sendJson(req, d);
 }
 
@@ -1933,6 +1939,7 @@ static void fillVoice(JsonObject v) {
   JsonArray sp = v["spots"].to<JsonArray>();
   for (int i = 0; i < VOICE_SPOTS; i++) sp.add(st.spotCount[i]);
   v["level"] = voiceLevel(); v["noise"] = st.noise;
+  v["raw"] = st.rawMean; v["rawMin"] = st.rawMin; v["rawMax"] = st.rawMax; v["lightRate"] = st.lightRate;
   if (st.lastResult != VE_NONE) {
     v["lastAt"] = st.lastAt;
     v["last"] = st.lastResult == VE_OWNER ? "owner" : st.lastResult == VE_STRANGER ? "stranger" : "wake";
@@ -2194,7 +2201,7 @@ static void oledStreamTask(void *arg) {
   httpd_req_t *req = (httpd_req_t *)arg;
   httpd_resp_set_type(req, "application/octet-stream");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  uint8_t *f = (uint8_t *)malloc(MIRROR_LEN);
+  uint8_t *f = (uint8_t *)ps_malloc(MIRROR_LEN);
   uint32_t seen = 0, sentAt = 0;
   bool first = true;
   while (f) {
@@ -2204,7 +2211,7 @@ static void oledStreamTask(void *arg) {
       first = false;
       if (httpd_resp_send_chunk(req, (const char *)f, MIRROR_LEN) != ESP_OK) break;
     }
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(5));  // the panel redraws at most every 20 ms, so no frame is skipped
   }
   free(f);
   {
@@ -2212,7 +2219,7 @@ static void oledStreamTask(void *arg) {
     oledViewers--;
   }
   httpd_req_async_handler_complete(req);
-  vTaskDelete(nullptr);
+  vTaskDeleteWithCaps(nullptr);
 }
 
 static esp_err_t oledStreamHandler(httpd_req_t *req) {
@@ -2224,7 +2231,9 @@ static esp_err_t oledStreamHandler(httpd_req_t *req) {
   }
   httpd_req_t *copy = nullptr;
   if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
-      xTaskCreatePinnedToCore(oledStreamTask, "oled_out", 4096, copy, 4, nullptr, 0) != pdPASS) {
+      // Stack in PSRAM: internal RAM is short since the voice code, and this task only copies memory and
+      // writes to the socket (no flash access, which a PSRAM stack would not allow).
+      xTaskCreatePinnedToCoreWithCaps(oledStreamTask, "oled_out", 4096, copy, 4, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
     Guard g;
     oledViewers--;
     if (copy) httpd_req_async_handler_complete(copy);
@@ -2319,6 +2328,9 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     pageAt = millis();
   }
   if (in["next"] | false) { nextPage(); Guard g; wakeSrc = "app"; wakeScreen(); }
+  // The app's Tap button: a finger put on (true) or lifted from (false) a virtual light sensor. The same
+  // gesture code below counts the taps and holds, so it behaves exactly like the real sensor.
+  if (!in["touch"].isNull()) { Guard g; appTouch = in["touch"].as<bool>(); appTouchAt = millis(); }
   {
     Guard g;
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
@@ -3242,6 +3254,7 @@ void setup() {
   MDNS.addServiceTxt("sentinel", "tcp", "fw", FW_VERSION);
   startHttp();
   matterStart();
+  voiceBootDone();
   if (tokens[0].length() == 0) startPairing();  // never paired: show a code straight away
 }
 
@@ -3373,7 +3386,7 @@ void loop() {
   // from the room level (lightAvg). Under 0.7 s it is a tap (taps under 0.35 s apart are counted together, up to 7);
   // longer is a hold. Readings while covered do not move lightAvg, and a change that lasts longer than
   // 3 s (room light switched; 60 s while editing a value) becomes the new room level.
-  static bool covered = false, holdFired = false;
+  static bool covered = false, holdFired = false, byApp = false;
   static uint32_t coverStart = 0, holdRepeatAt = 0, lastRelease = 0;
   static uint8_t tapCount = 0;
   int lightNow = now - lastLight >= 20 ? lightRead() : -1;
@@ -3383,21 +3396,23 @@ void loop() {
     lightRaw = raw;
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
-    bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
+    if (appTouch && now - appTouchAt > 15000) appTouch = false;  // the release got lost
+    bool c = appTouch || fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
+    bool tapsOn = tapEnabled || byApp;  // the app's button works even with sensor taps turned off
     uint32_t rebase = uiMode == UI_EDIT ? 60000 : 3000;
-    if (c && !covered) { covered = true; coverStart = now; holdFired = false; }
+    if (c && !covered) { covered = true; coverStart = now; holdFired = false; byApp = appTouch; tapsOn = tapEnabled || byApp; }
     else if (!c && covered) {
       covered = false;
       uint32_t held = now - coverStart;
-      if (tapEnabled && !holdFired && held >= 40 && held < 700) { tapCount++; lastRelease = now; }
+      if (tapsOn && !holdFired && held >= 40 && held < 700) { tapCount++; lastRelease = now; }
     } else if (c && covered) {
       uint32_t held = now - coverStart;
-      if (held > rebase) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
-      else if (tapEnabled && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; wakeSrc = "light-hold"; snprintf(wakeDetail, sizeof(wakeDetail), "raw%d avg%d", raw, (int)lightAvg); onHold(true); }
+      if (held > rebase && !byApp) { covered = false; holdFired = false; lightAvg = raw; tapCount = 0; }
+      else if (tapsOn && !holdFired && held >= 700) { holdFired = true; tapCount = 0; holdRepeatAt = now; wakeSrc = byApp ? "app-hold" : "light-hold"; snprintf(wakeDetail, sizeof(wakeDetail), "raw%d avg%d", raw, (int)lightAvg); onHold(true); }
       else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
     }
-    if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
-    if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
+    if (!covered && !appTouch) lightAvg = lightAvg * 0.97f + raw * 0.03f;
+    if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = byApp ? "app" : "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;

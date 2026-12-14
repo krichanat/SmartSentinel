@@ -394,6 +394,8 @@ class HubRepository(
             is Link.Online -> flow {
                 val api = if (l.route == Route.CLOUD) SentinelApi(l.base, settings.value.token, publicTls = true)
                 else SentinelApi(l.base, settings.value.token, settings.value.tlsPin)
+                // At home the stream sends every frame the panel gets. If it cannot start (the hub allows 3
+                // viewers), single frames every 100 ms keep the picture going until the stream works again.
                 while (true) {
                     try {
                         if (l.route == Route.CLOUD) while (true) { api.oledFrame()?.let { emit(it) }; delay(500) }
@@ -402,7 +404,10 @@ class HubRepository(
                         throw e
                     } catch (_: Exception) {
                     }
-                    delay(1000)
+                    repeat(20) {
+                        try { api.oledFrame()?.let { emit(it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+                        delay(100)
+                    }
                 }
             }
             else -> emptyFlow()

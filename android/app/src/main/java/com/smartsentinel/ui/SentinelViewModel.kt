@@ -36,6 +36,14 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setOutput(id: String, on: Boolean? = null, color: String? = null) = launchAct { repo.setOutput(id, on, color) }
     fun setThresholds(t: Thresholds) = launchAct { repo.setThresholds(t) }
+    // The Tap button: presses and releases go out one at a time, in order, so the hub never sees a
+    // release before its press.
+    private val touches = Channel<Boolean>(Channel.UNLIMITED).also { ch ->
+        viewModelScope.launch { for (down in ch) repo.setDisplay(buildJsonObject { put("touch", down) }) }
+    }
+    /** A finger on (true) or off (false) the hub's light sensor. */
+    fun touch(down: Boolean) { touches.trySend(down) }
+
     /** Sends hub screen settings, e.g. display("sleepSeconds" to 30). */
     fun display(vararg fields: Pair<String, Any>) = launchAct {
         repo.setDisplay(buildJsonObject {

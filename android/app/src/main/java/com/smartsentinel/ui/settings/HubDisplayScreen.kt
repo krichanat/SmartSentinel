@@ -1,5 +1,8 @@
 package com.smartsentinel.ui.settings
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -141,13 +144,8 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
             item(key = "preview") {
                 PreviewCard {
                     HubPanel(vm, st, aod = false)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(pageName(d.page), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FilledTonalButton(onClick = { vm.display("next" to true) }) {
-                            Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(stringResource(R.string.screen_next), modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
+                    Text(pageName(d.page), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TapButtons(vm)
                 }
             }
             item(key = "main") { MainSwitch(stringResource(R.string.screen_power), d.on) { vm.display("screen" to it) } }
@@ -354,6 +352,43 @@ fun HubWeatherScreen(vm: SentinelViewModel, nav: Nav) {
 
 // ---------- pieces ----------
 
+/**
+ * The Tap button: a stand-in for a finger on the hub's light sensor. Pressing it tells the hub a finger is
+ * on, releasing tells it the finger is off, and the hub's own gesture code counts taps (any number, up to
+ * 7) and holds, exactly as for the real sensor. A standard M3 Expressive button (medium size), whose
+ * shape morphs while pressed.
+ */
+@Composable
+private fun TapButtons(vm: SentinelViewModel) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    LaunchedEffect(source) {
+        source.interactions.collect { i ->
+            when (i) {
+                is androidx.compose.foundation.interaction.PressInteraction.Press -> vm.touch(true)
+                is androidx.compose.foundation.interaction.PressInteraction.Release,
+                is androidx.compose.foundation.interaction.PressInteraction.Cancel -> vm.touch(false)
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { vm.touch(false) } }
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = {},
+            interactionSource = source,
+            shapes = androidx.compose.material3.ButtonDefaults.shapesFor(androidx.compose.material3.ButtonDefaults.MediumContainerHeight),
+            contentPadding = androidx.compose.material3.ButtonDefaults.contentPaddingFor(androidx.compose.material3.ButtonDefaults.MediumContainerHeight),
+            modifier = Modifier.heightIn(androidx.compose.material3.ButtonDefaults.MediumContainerHeight),
+        ) {
+            Icon(Icons.Filled.TouchApp, contentDescription = null,
+                modifier = Modifier.size(androidx.compose.material3.ButtonDefaults.iconSizeFor(androidx.compose.material3.ButtonDefaults.MediumContainerHeight)))
+            Spacer(Modifier.size(androidx.compose.material3.ButtonDefaults.iconSpacingFor(androidx.compose.material3.ButtonDefaults.MediumContainerHeight)))
+            Text(stringResource(R.string.tap_once), style = androidx.compose.material3.ButtonDefaults.textStyleFor(androidx.compose.material3.ButtonDefaults.MediumContainerHeight))
+        }
+        Text(stringResource(R.string.tap_hint), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
 @Composable
 internal fun PreviewCard(content: @Composable () -> Unit) {
     Surface(
@@ -418,8 +453,13 @@ internal fun HubPanel(vm: SentinelViewModel, st: HubState, aod: Boolean) {
     val frames = remember(vm) { vm.oledFrames() }
     val frame by frames.collectAsStateWithLifecycle(initialValue = null)
     val f = frame
-    if (f != null) OledMirror(f, stringResource(if (aod) R.string.preview_aod_desc else R.string.preview_desc))
-    else OledPreview(st, aod)  // demo mode, or before the first frame arrives
+    val demo by vm.settings.collectAsStateWithLifecycle()
+    when {
+        f != null -> OledMirror(f, stringResource(if (aod) R.string.preview_aod_desc else R.string.preview_desc))
+        demo.demo -> OledPreview(st, aod)  // demo mode has no panel to copy
+        // Connected but no frame yet: the panel dark, never a drawing that could differ from the real one.
+        else -> OledMirror(OledFrame.DARK, stringResource(R.string.preview_desc))
+    }
 }
 
 // A 1.3" SH1106 panel: 128 x 64 pixels in an active area of 29.42 x 14.70 mm.

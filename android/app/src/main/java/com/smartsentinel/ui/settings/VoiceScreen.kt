@@ -183,6 +183,10 @@ fun VoiceScreen(vm: SentinelViewModel, nav: Nav) {
                                         if (!v.mic) stringResource(R.string.voice_mic_none)
                                         else stringResource(R.string.voice_level_line, v.noise),
                                     )
+                                    Text(
+                                        stringResource(R.string.voice_adc_line, v.raw, v.rawMin, v.rawMax, v.rate),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
                                 }
                             },
                         ) { Text(stringResource(R.string.voice_level)) }

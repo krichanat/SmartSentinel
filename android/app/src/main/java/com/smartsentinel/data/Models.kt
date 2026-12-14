@@ -32,6 +32,11 @@ data class Voice(
     val spots: List<Int> = List(8) { 0 },
     val level: Int = 0,
     val noise: Int = 0,
+    /** Microphone ADC readings (0..4095) over the last 100 ms, and readings per second, for checking the wiring. */
+    val raw: Int = 0,
+    val rawMin: Int = 0,
+    val rawMax: Int = 0,
+    val lightRate: Int = 0,
     val lastAt: Long = 0,
     val last: String? = null,
     val confidence: Int = 0,

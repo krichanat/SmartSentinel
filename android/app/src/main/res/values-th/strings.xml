@@ -430,4 +430,7 @@
     <string name="spot_left">ฝั่งซ้ายของห้อง</string>
     <string name="spot_right">ฝั่งขวาของห้อง</string>
     <string name="spot_seated">จากเตียงหรือเก้าอี้ พูดเบาลง</string>
+    <string name="voice_adc_line">ADC %1$d (%2$d–%3$d) · %4$d/วิ</string>
+    <string name="tap_once">แตะ</string>
+    <string name="tap_hint">กดแบบเดียวกับแตะเซนเซอร์แสง แตะกี่ครั้งก็ได้ หรือกดค้าง หน้าปกติ: 1 ครั้ง = หน้าถัดไป, 2 ครั้ง = จอเปิดตลอด, 3 ครั้ง = เมนู ในเมนู: 1 ครั้ง = รายการถัดไป, 2 ครั้ง = เปิดหรือบันทึก, ค้าง = ย้อนกลับ</string>
 </resources>

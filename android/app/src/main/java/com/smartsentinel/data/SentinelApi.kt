@@ -34,6 +34,8 @@ class OledFrame(val power: Boolean, val level: Int, val seq: Int, val pixels: By
 
     companion object {
         const val LEN = 8 + 1024
+        /** A powered-down panel, shown until the first real frame arrives. */
+        val DARK = OledFrame(false, 0, 0, ByteArray(1024))
         fun parse(b: ByteArray): OledFrame? {
             if (b.size < LEN || b[0] != 'O'.code.toByte() || b[1] != 'L'.code.toByte()) return null
             val seq = (b[4].toInt() and 0xff) or ((b[5].toInt() and 0xff) shl 8) or ((b[6].toInt() and 0xff) shl 16) or ((b[7].toInt() and 0xff) shl 24)

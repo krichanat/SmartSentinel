@@ -431,4 +431,7 @@
     <string name="spot_left">Left side of the room</string>
     <string name="spot_right">Right side of the room</string>
     <string name="spot_seated">From the bed or a chair, quieter</string>
+    <string name="voice_adc_line">ADC %1$d (%2$d–%3$d) · %4$d/s</string>
+    <string name="tap_once">Tap</string>
+    <string name="tap_hint">Works like touching the light sensor: tap any number of times, or hold. Pages: 1 tap = next page, 2 = always-on, 3 = menu. Menu: 1 tap = next, 2 = open or save, hold = back.</string>
 </resources>

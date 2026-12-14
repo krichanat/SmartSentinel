@@ -44,13 +44,17 @@ struct VoiceStatus {
   int lastResult;        // VoiceEvent of the last wake word
   int lastConfidence;    // 0..100, 50 and up passes
   int noise;             // room level, 0..100 (same scale as voiceLevel)
+  int rawMean, rawMin, rawMax;  // microphone ADC readings (0..4095) over the last 100 ms, for checking the wiring
+  int lightRate;         // light sensor readings per second (should match the mic's)
 };
 
 void voiceBegin(int micPin, int lightPin);  // before any analogRead of the light pin
 void voiceFsReady();                        // FFat is mounted: load samples and the wake word model
 int voiceLight();                           // light sensor 0..4095; -1 stream not running (use analogRead), -2 no reading yet
 bool voiceEnrolling();
-void voiceTick();                           // from loop(): file writes the audio task may not do
+void voiceTick();
+void voiceBootDone();                        // call once Matter has started: the model loads after that
+void voiceDiag(char *out, size_t n);         // one line about the ADC stream, for /api/info                           // from loop(): file writes the audio task may not do
 int voiceSamples();
 uint8_t voiceLevel();                       // microphone level 0..100 over the last ~100 ms
 VoiceEvent voicePoll();                     // next event for the screen, VE_NONE when there is none

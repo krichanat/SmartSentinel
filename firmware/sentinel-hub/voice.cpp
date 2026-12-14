@@ -1,7 +1,7 @@
 // Voice: wake word and voice match. See voice.h.
 //
 // Audio path: MAX4466 -> GPIO5 -> ADC1 continuous mode (DMA). ADC1 converts the microphone and the light
-// sensor in turn at 32 kHz, so each gets 16 kHz. The microphone samples have their DC level removed, are
+// sensor (twice, see audioTask) in turn at 48 kHz, so each reading gets 16 kHz. The microphone samples have their DC level removed, are
 // scaled to 16 bits, kept in a 2 s ring buffer, and fed to WakeNet 512 samples at a time.
 //
 // Wake word models are Espressif's (github.com/espressif/esp-sr, model/wakenet_model). The hub downloads the
@@ -79,7 +79,11 @@ static adc_channel_t micCh, lightCh;
 static volatile bool adcOn = false;
 static volatile int lightVal = -1;
 static volatile uint8_t level = 0, noiseLevel = 0;
-static volatile int rate = 0;
+static volatile int rate = 0, lightRateV = 0;
+static volatile int rawMeanV = 0, rawMinV = 0, rawMaxV = 0;
+static volatile uint32_t chSeen[16];
+static volatile int crossHz = 0, railPct = 0, stdRaw = 0;
+static volatile int stage = 0;  // diagnostics: where the audio task is  // diagnostics: readings per channel field value
 
 static int16_t *ring = nullptr;                // PSRAM
 static volatile uint32_t ringPos = 0;          // samples written so far (wraps every 74 hours, harmless)
@@ -95,7 +99,9 @@ static volatile bool resetThreshold = false;
 
 static volatile const char *modelState = "off";
 static volatile int dlProgress = 0;
+static int lastFailWord = -1;  // a failed download is not retried until the word changes or the hub restarts
 static volatile bool fsReady = false, loaderBusy = false;
+static volatile bool bootDone = false;  // Matter has started: its start needs the internal RAM the loader uses
 
 // voice match samples (PSRAM)
 static float *emb = nullptr;                   // [VOICE_MAX_SAMPLES][D]
@@ -337,11 +343,16 @@ static void takeModel() {
   uint8_t *buf = pendingBuf;
   int word = pendingWord;
   pendingBuf = nullptr;
+  stage = 10;
   if (wnData) { wn->destroy(wnData); wnData = nullptr; }
+  stage = 11;
   srmodel_load(buf);
+  stage = 12;
   const char *name = VOICE_WORDS[word].id;
   wn = esp_wn_handle_from_name(name);
+  stage = 13;
   if (wn) wnData = wn->create(name, DET_MODE_95);
+  stage = 14;
   if (wnBuf) free(wnBuf);
   wnBuf = buf;
   if (!wnData) { modelState = "error"; wnWord = -1; Serial.println("[voice] WakeNet create failed"); return; }
@@ -358,24 +369,40 @@ static void audioTask(void *) {
   int16_t *chunk = (int16_t *)ps_malloc(1024 * sizeof(int16_t));
   int cn = 0, chunkSize = 512;
   float dc = -1, sumSq = 0;
-  int levelN = 0, rateN = 0;
+  int levelN = 0, rateN = 0, lightRateN = 0;
+  uint32_t rawSum = 0, rawLo = 4095, rawHi = 0;
   uint32_t lightAcc = 0, lightN = 0, rateAt = millis(), refractory = 0;
   uint8_t quietMin = 100; uint32_t quietAt = millis();
   for (;;) {
     if (pendingBuf) { takeModel(); if (wnData) chunkSize = min(1024, wn->get_samp_chunksize(wnData)); cn = 0; }
     if (resetThreshold) { resetThreshold = false; applyThreshold(); }
     uint32_t got = 0;
-    if (adc_continuous_read(adcH, raw, sizeof(raw), &got, 100) != ESP_OK) continue;
+    stage = 1;
+    if (adc_continuous_read(adcH, raw, 1024, &got, 100) != ESP_OK) continue;
     float gain = 16.0f * cfg.boost;
     for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
       adc_digi_output_data_t *p = (adc_digi_output_data_t *)&raw[i];
       uint32_t ch = p->type2.channel, v = p->type2.data;
+      chSeen[ch & 15]++;
       if (ch == (uint32_t)lightCh) {
+        // The pattern is mic, light, light: the first light reading comes straight after the microphone's
+        // and can carry some of it (the light sensor module has a high output impedance), so only the
+        // second one is used.
+        static bool second = false;
+        second = !second;
+        if (second) continue;
+        lightRateN++;
         lightAcc += v;
         if (++lightN >= 320) { lightVal = lightAcc / lightN; lightAcc = lightN = 0; }  // 20 ms average
         continue;
       }
       if (ch != (uint32_t)micCh) continue;
+      rawSum += v; rawLo = min(rawLo, v); rawHi = max(rawHi, v);
+      { static bool above = false; static uint32_t crosses = 0, rails = 0, cnt = 0; static double sq = 0, sm = 0;
+        bool a = v > (uint32_t)rawMeanV; if (a != above) { above = a; crosses++; }
+        if (v < 100 || v > 3995) rails++;
+        sq += (double)v * v; sm += v;
+        if (++cnt >= 16000) { crossHz = crosses / 2; railPct = rails * 100 / cnt; stdRaw = (int)sqrt(sq / cnt - (sm / cnt) * (sm / cnt)); crosses = rails = cnt = 0; sq = sm = 0; } }
       if (dc < 0) dc = v;
       dc += (v - dc) * 0.0005f;  // ~0.1 s high-pass
       float y = (v - dc) * gain;
@@ -390,6 +417,8 @@ static void audioTask(void *) {
         level = l;
         quietMin = min(quietMin, l);
         if (millis() - quietAt > 5000) { noiseLevel = quietMin; quietMin = 100; quietAt = millis(); }
+        rawMeanV = rawSum / levelN; rawMinV = rawLo; rawMaxV = rawHi;
+        rawSum = 0; rawLo = 4095; rawHi = 0;
         sumSq = 0; levelN = 0;
       }
       if (!wnData) continue;
@@ -397,13 +426,22 @@ static void audioTask(void *) {
       if (cn >= chunkSize) {
         cn = 0;
         bool listen = cfg.on || enrolling;
-        if (listen && wn->detect(wnData, chunk) == WAKENET_DETECTED && millis() > refractory) {
+        stage = 2;
+        bool hit = listen && wn->detect(wnData, chunk) == WAKENET_DETECTED;
+        stage = 3;
+        if (hit && millis() > refractory) {
           refractory = millis() + 1500;
+          stage = 4;
           onWake();
+          stage = 5;
         }
       }
     }
-    if (millis() - rateAt >= 1000) { rate = rateN * 1000 / (millis() - rateAt); rateN = 0; rateAt = millis(); }
+    if (millis() - rateAt >= 1000) {
+      uint32_t dt = millis() - rateAt;
+      rate = rateN * 1000 / dt; lightRateV = lightRateN * 1000 / dt;
+      rateN = lightRateN = 0; rateAt = millis();
+    }
     if (enrolling && millis() - enrollAt > 300000) enrolling = false;  // 5 minutes without a sample
   }
 }
@@ -491,41 +529,61 @@ static uint8_t *downloadModel(int word) {
   size_t len = 0;
   if (ok) packed = packModel(VOICE_WORDS[word].id, files, h.size, len);
   for (auto f : files) free(f);
-  if (packed) {
-    char path[16];
-    modelPath(word, path);
-    File f = FFat.open(path, "w");
-    if (f) { f.write(packed, len); f.close(); }
-  }
   return packed;
 }
 
-static void loaderTask(void *) {
-  for (;;) {
-    int word = cfg.word;
-    modelState = "loading";
-    uint8_t *b = loadModelFile(word);
-    if (!b) {
-      while (WiFi.status() != WL_CONNECTED) delay(1000);
-      modelState = "downloading";
-      for (int tries = 0; tries < 3 && !b; tries++) { b = downloadModel(word); if (!b) delay(5000); }
-    }
-    if (!b) { modelState = "error"; break; }
-    if (word != cfg.word) { free(b); continue; }  // changed while loading
-    pendingWord = word;
-    pendingBuf = b;
-    while (pendingBuf) delay(50);
-    if (word == cfg.word) break;
-  }
-  loaderBusy = false;
-  vTaskDelete(nullptr);
+// Loading is split by where it may run. Internal RAM is short once Matter has started, so the download
+// task has its stack in PSRAM, and such a task must not touch flash. File reads and writes therefore run
+// in voiceTick() (the main loop): it reads a saved model, or starts the download and saves what comes back.
+static uint8_t *volatile dlBuf = nullptr;  // a finished download, for voiceTick to save and hand over
+static volatile int dlWord = -1;
+static volatile bool dlFailed = false;
+
+static void downloadTask(void *arg) {
+  int word = (int)(intptr_t)arg;
+  while (WiFi.status() != WL_CONNECTED) delay(1000);
+  uint8_t *b = nullptr;
+  for (int tries = 0; tries < 3 && !b; tries++) { b = downloadModel(word); if (!b) delay(5000); }
+  if (b) { dlWord = word; dlBuf = b; } else dlFailed = true;
+  vTaskDeleteWithCaps(nullptr);
 }
 
+static void handOver(int word, uint8_t *b) {
+  pendingWord = word;
+  pendingBuf = b;  // the audio task takes it (takeModel) and sets modelState
+}
+
+// Called from voiceTick only.
 static void ensureModel() {
-  if (!fsReady || loaderBusy || !(cfg.on || enrolling)) return;
+  if (dlBuf) {  // a download finished: save it, then use it if it is still the chosen word
+    uint8_t *b = dlBuf;
+    int word = dlWord;
+    dlBuf = nullptr;
+    const ModelHash &h = MODEL_HASH[word];
+    size_t len = 4 + 36 + 120 + h.size[0] + h.size[1] + h.size[2];
+    char path[16];
+    modelPath(word, path);
+    File f = FFat.open(path, "w");
+    if (f) { f.write(b, len); f.close(); }
+    loaderBusy = false;
+    if (word == cfg.word && !pendingBuf) handOver(word, b); else free(b);
+    return;
+  }
+  if (dlFailed) { dlFailed = false; loaderBusy = false; modelState = "error"; return; }
+  if (!fsReady || !bootDone || loaderBusy || pendingBuf || !(cfg.on || enrolling)) return;
   if (wnWord == cfg.word && wnData) return;
+  if (!strcmp((const char *)modelState, "error") && wnWord != cfg.word && lastFailWord == cfg.word) return;
+  int word = cfg.word;
+  modelState = "loading";
+  uint8_t *b = loadModelFile(word);
+  if (b) { handOver(word, b); return; }
+  modelState = "downloading";
   loaderBusy = true;
-  if (xTaskCreatePinnedToCore(loaderTask, "voice_dl", 8192, nullptr, 1, nullptr, 0) != pdPASS) loaderBusy = false;
+  lastFailWord = word;
+  if (xTaskCreatePinnedToCoreWithCaps(downloadTask, "voice_dl", 8192, (void *)(intptr_t)word, 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+    loaderBusy = false;
+    modelState = "error";
+  }
 }
 
 // ---------- public ----------
@@ -559,13 +617,14 @@ void voiceBegin(int micPin, int lightPin) {
   hc.max_store_buf_size = 6144;  // 48 ms; DMA memory has to be internal RAM
   hc.conv_frame_size = 1024;
   if (adc_continuous_new_handle(&hc, &adcH) != ESP_OK) { Serial.println("[voice] ADC handle failed"); return; }
-  adc_digi_pattern_config_t pat[2] = {};
+  adc_digi_pattern_config_t pat[3] = {};
   pat[0].atten = ADC_ATTEN_DB_12; pat[0].channel = micCh; pat[0].unit = ADC_UNIT_1; pat[0].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH;
   pat[1] = pat[0]; pat[1].channel = lightCh;
+  pat[2] = pat[1];
   adc_continuous_config_t cc = {};
-  cc.pattern_num = 2;
+  cc.pattern_num = 3;
   cc.adc_pattern = pat;
-  cc.sample_freq_hz = SR * 2;
+  cc.sample_freq_hz = SR * 3;
   cc.conv_mode = ADC_CONV_SINGLE_UNIT_1;
   cc.format = ADC_DIGI_OUTPUT_FORMAT_TYPE2;
   if (adc_continuous_config(adcH, &cc) != ESP_OK || adc_continuous_start(adcH) != ESP_OK) { Serial.println("[voice] ADC start failed"); return; }
@@ -574,17 +633,26 @@ void voiceBegin(int micPin, int lightPin) {
   Serial.printf("[voice] mic on GPIO%d, light on GPIO%d, %s\n", micPin, lightPin, cfg.on ? "wake word on" : "wake word off");
 }
 
+void voiceBootDone() { bootDone = true; }
+
 void voiceFsReady() {
   if (!emb) return;
   loadSamples();
   fsReady = true;
-  ensureModel();
 }
 
 int voiceLight() { return !adcOn ? -1 : lightVal < 0 ? -2 : lightVal; }
 bool voiceEnrolling() { return enrolling; }
 
+void voiceDiag(char *out, size_t n) {
+  int k = snprintf(out, n, "stage %d model %s word %d on %d fs %d boot %d busy %d ch:", stage, (const char *)modelState, wnWord, cfg.on, fsReady, bootDone, loaderBusy);
+  for (int i = 0; i < 16; i++) if (chSeen[i]) k += snprintf(out + k, n - k, " %d=%lu", i, (unsigned long)chSeen[i]);
+  snprintf(out + k, n - k, " raw %d %d-%d sd %d cross %dHz rails %d%% light %d rate %d/%d", rawMeanV, rawMinV, rawMaxV, stdRaw, crossHz, railPct, lightVal, rate, lightRateV);
+}
+
 void voiceTick() {
+  static uint32_t checkAt = 0;
+  if (dlBuf || millis() - checkAt > 1000) { checkAt = millis(); ensureModel(); }  // starts (or retries) the model load
   if (!pendSave) return;
   float e[D];
   memcpy(e, pendEmb, sizeof(e));
@@ -613,14 +681,13 @@ void voiceConfigure(const VoiceCfg &c) {
   vp.putBool("match", cfg.match); vp.putUChar("strict", cfg.strict); vp.putUChar("boost", cfg.boost);
   if (sens) resetThreshold = true;
   if (!cfg.on && !enrolling) modelState = wnData ? "ready" : "off";
-  ensureModel();
+  // voiceTick() loads the model for the new word within a second
 }
 
 void voiceEnroll(bool on, int spot) {
   enrolling = on;
   curSpot = constrain(spot, 0, VOICE_SPOTS - 1);
   enrollAt = millis();
-  ensureModel();
 }
 
 void voiceClear() {
@@ -649,6 +716,7 @@ void voiceStatus(VoiceStatus &s) {
   s.enrolling = enrolling;
   s.spot = curSpot;
   s.noise = noiseLevel;
+  s.rawMean = rawMeanV; s.rawMin = rawMinV; s.rawMax = rawMaxV; s.lightRate = lightRateV;
 }
 
 size_t voiceRecord(int16_t *out, size_t n) {
