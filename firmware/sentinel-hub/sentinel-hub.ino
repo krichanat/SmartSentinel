@@ -143,12 +143,15 @@ static int32_t dhtWait(int level, uint32_t maxUs) {
 // a few milliseconds; a measurement disturbed by an interrupt just fails the checksum and is retried later.
 static int dhtStage = 0;  // where the last failed read stopped (for the "dht" serial command)
 
-static bool dhtRead(float &t, float &h) {
-  uint8_t d[5] = {0, 0, 0, 0, 0};
-  dhtStage = 0;
+// The start signal (18+ ms low) is split from the rest so the loop can do other work meanwhile.
+static void dhtStart() {
   pinMode(PIN_DHT, OUTPUT);
   digitalWrite(PIN_DHT, LOW);
-  delay(20);  // start signal: at least 18 ms low
+}
+
+static bool dhtFinish(float &t, float &h) {
+  uint8_t d[5] = {0, 0, 0, 0, 0};
+  dhtStage = 0;
   pinMode(PIN_DHT, INPUT_PULLUP);
   // Response: the sensor pulls low ~80 us, releases ~80 us, then starts the first bit.
   if (dhtWait(0, 200) < 0) { dhtStage = 1; return false; }  // no answer at all: wiring or power
@@ -165,6 +168,12 @@ static bool dhtRead(float &t, float &h) {
   t = (d[2] & 0x7F) + d[3] * 0.1f;
   if (d[2] & 0x80) t = -t;
   return true;
+}
+
+static bool dhtRead(float &t, float &h) {  // blocking, for the "dht" serial command
+  dhtStart();
+  delay(20);
+  return dhtFinish(t, h);
 }
 static httpd_handle_t http = nullptr, https = nullptr;
 
@@ -306,6 +315,11 @@ static bool aodAllowedNow() { return inHours(aodFrom, aodTo); }
 // The distance sensor wakes the screen only between these minutes (equal = all day).
 static uint16_t tofFrom = 0, tofTo = 0;
 
+// Set when something on screen changed because of an input; the loop redraws straight away.
+static volatile bool uiDirty = false;
+// Longest gap between two passes of loop() in the last 10 s, and the one before (state: display.loopMs).
+static uint32_t loopMaxMs = 0, loopMaxShown = 0;
+
 // What woke the screen last (shown in the app's state as display.wakeLog), to find unexpected wakes.
 static const char *wakeSrc = "?";
 static char wakeDetail[24] = "";
@@ -323,6 +337,7 @@ static bool morphSleep();
 
 static void wakeScreen() {
   screenWakeAt = millis();
+  uiDirty = true;
   if (!screenOn || aodActive || fadeDir == -1 || morphDir == -1) {
     memmove(&wakeLog[1], &wakeLog[0], sizeof(WakeLog) * 11);
     wakeLog[0].at = time(nullptr) > 1700000000 ? (uint32_t)time(nullptr) : millis() / 1000;
@@ -464,6 +479,7 @@ static void goAod() {
 static bool screenAsleep() { return !screenOn || fadeDir != 0 || morphDir != 0; }
 
 static void onTaps(int n) {
+  uiDirty = true;
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
   wakeScreen();                                  // restarts the sleep countdown
   Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
@@ -488,6 +504,7 @@ static void onTaps(int n) {
 
 // Holding a finger on the sensor: first = the moment it counts as a hold, then every 0.5 s.
 static void onHold(bool first) {
+  uiDirty = true;
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
   if (uiMode == UI_EDIT) menuSet(menuIndex, menuGet(menuIndex) + 1);  // +1 every 0.5 s = 2 per second
@@ -565,7 +582,7 @@ static void updateAlert(uint8_t bit, bool cond, const char *type, float value) {
 
 static void readSensor() {
   float h = NAN, t = NAN;
-  bool ok = dhtRead(t, h);
+  bool ok = dhtFinish(t, h);
   Guard g;
   if (!ok) {
     if (++sensorFails == 5) updateAlert(A_SENSOR, true, "sensor_fault", 0);
@@ -715,6 +732,7 @@ static void nextPage() {
   Guard g;
   page = (page + 1) % pageCount();
   pageAt = millis();
+  uiDirty = true;
 }
 
 static void drawHeader(const char *title) {
@@ -1115,8 +1133,7 @@ static void morphStep() {
     oled.setContrast(0);
   }
   morphDir = 0;
-  oled.setBusClock(400000);
-  Wire.setClock(400000);  // the distance sensor is a 400 kHz device
+
 }
 
 static void drawOled() {
@@ -1322,7 +1339,7 @@ static void fillState(JsonDocument &d) {
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain;
-  disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo;
+  disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo; disp["loopMs"] = max(loopMaxShown, loopMaxMs);
   JsonArray wl = disp["wakeLog"].to<JsonArray>();
   for (int i = 0; i < wakeLogN; i++) { JsonObject e = wl.add<JsonObject>(); e["at"] = wakeLog[i].at; e["what"] = wakeLog[i].what; }
   disp["autoBrightness"] = autoBright; disp["brightness"] = manualBright; disp["current"] = curBright;
@@ -1355,6 +1372,9 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["configured"] = staConfigured;
   d["pairing"] = pairingActive();
   d["tls"] = SENTINEL_TLS_SHA256;
+  d["loopMs"] = max(loopMaxShown, loopMaxMs);  // responsiveness check, no secrets
+  d["uptime"] = millis() / 1000;
+  d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
   return sendJson(req, d);
 }
 
@@ -1561,7 +1581,7 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   }
   httpd_req_t *copy = nullptr;
   if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
-      xTaskCreatePinnedToCore(streamClientTask, "cam_out", 4096, copy, 5, nullptr, 1) != pdPASS) {
+      xTaskCreatePinnedToCore(streamClientTask, "cam_out", 4096, copy, 5, nullptr, 0) != pdPASS) {
     Guard g;
     subscribers--;
     if (copy) httpd_req_async_handler_complete(copy);
@@ -1720,6 +1740,7 @@ static void startHttp() {
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   cfg.recv_wait_timeout = 5;
+  cfg.core_id = 0;  // network work on core 0; core 1 is for the screen and sensors
   cfg.send_wait_timeout = 5;
   if (httpd_start(&http, &cfg) != ESP_OK) {
     Serial.println("[http] start failed");
@@ -1750,6 +1771,7 @@ static void startHttp() {
   ssl.httpd.lru_purge_enable = true;
   ssl.httpd.ctrl_port = 32770;     // the HTTP server already uses the default control port
   ssl.httpd.recv_wait_timeout = 10;
+  ssl.httpd.core_id = 0;  // TLS handshakes are heavy; keep them off the screen core
   ssl.httpd.send_wait_timeout = 10;
   ssl.servercert = (const uint8_t *)SENTINEL_TLS_CERT;
   ssl.servercert_len = sizeof(SENTINEL_TLS_CERT);
@@ -1935,6 +1957,32 @@ static void weatherTask(void *) {
   }
 }
 
+// ---------- camera watch task (core 0) ----------
+// Asks the camera for its status every 5 s. A slow or missing camera can take seconds to time out,
+// so this runs beside the network stack on core 0 and never holds up the screen and sensors on core 1.
+static void camWatchTask(void *) {
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    String r = camGet("/status");
+    // Frames still arriving also prove the camera is alive, even if one status request timed out.
+    static uint32_t lastSeq = 0;
+    bool streaming = frameSeq != lastSeq;
+    lastSeq = frameSeq;
+    bool online = r.length() > 0 || streaming;
+    {
+      Guard g;
+      if (online) strlcpy(camInfo, r.c_str(), sizeof(camInfo));
+      if (online != camOnline) Serial.printf("[cam] %s\n", online ? "online" : "offline");
+      camOnline = online;
+    }
+    // Only raise "camera offline" after the camera has been seen once, so a hub without a camera stays quiet.
+    static bool everSeen = false;
+    everSeen |= online;
+    Guard g;
+    if (everSeen) updateAlert(A_CAMERA, !online, "camera_offline", 0);
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
@@ -2033,6 +2081,8 @@ void setup() {
   ArduinoOTA.onStart([] { Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oled.sendBuffer(); });
   ArduinoOTA.begin();
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(camWatchTask, "cam_watch", 6144, nullptr, 2, nullptr, 0);
+  oled.setBusClock(800000);  // a full frame in ~13 ms instead of ~25 ms
 
   MDNS.begin("sentinel");
   MDNS.addService("sentinel", "tcp", 80);
@@ -2042,32 +2092,18 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t lastSensor = 0, lastCam = 0, lastOled = 0, bootDown = 0, lastWifiLog = 0;
+  static uint32_t lastSensor = 0, lastOled = 0, bootDown = 0, lastWifiLog = 0;
   static bool wasConnected = false;
   uint32_t now = millis();
+  static uint32_t lastPass = 0, loopWindow = 0;
+  if (lastPass) loopMaxMs = max(loopMaxMs, now - lastPass);
+  lastPass = now;
+  if (now - loopWindow > 10000) { loopWindow = now; loopMaxShown = loopMaxMs; loopMaxMs = 0; }
 
-  if (now - lastSensor > 2000) { lastSensor = now; readSensor(); }
-
-  if (now - lastCam > 5000) {
-    lastCam = now;
-    String r = camGet("/status");
-    // Frames still arriving also prove the camera is alive, even if one status request timed out.
-    static uint32_t lastSeq = 0;
-    bool streaming = frameSeq != lastSeq;
-    lastSeq = frameSeq;
-    bool online = r.length() > 0 || streaming;
-    {
-      Guard g;
-      if (online) strlcpy(camInfo, r.c_str(), sizeof(camInfo));
-      if (online != camOnline) Serial.printf("[cam] %s\n", online ? "online" : "offline");
-      camOnline = online;
-    }
-    // Only raise "camera offline" after the camera has been seen once, so a hub without a camera stays quiet.
-    static bool everSeen = false;
-    everSeen |= online;
-    Guard g;
-    if (everSeen) updateAlert(A_CAMERA, !online, "camera_offline", 0);
-  }
+  // DHT11 every 2 s: pull the line low now, read the answer 20 ms later (no 20 ms stall).
+  static bool dhtPending = false;
+  if (!dhtPending && now - lastSensor > 2000) { lastSensor = now; dhtStart(); dhtPending = true; }
+  else if (dhtPending && now - lastSensor >= 20) { dhtPending = false; readSensor(); }
 
   bool connected = WiFi.status() == WL_CONNECTED;
   if (connected != wasConnected) {
@@ -2108,6 +2144,7 @@ void loop() {
   if (tofOk && !morphDir && now - lastTof > 30) {
     lastTof = now;
     Guard g;
+    Wire.setClock(400000);  // the distance sensor is a 400 kHz device; the OLED runs at 800 kHz
     if (tofDev.readReg(0x13) & 0x07) {  // a new reading is ready
       int mm = tofDev.readRangeContinuousMillimeters();
       bool valid = !tofDev.timeoutOccurred() && ((tofDev.readReg(0x14) >> 3) & 0x0F) == 11 && mm < 8000;
@@ -2145,7 +2182,7 @@ void loop() {
   // Light sensor five times a second; screen brightness (with the wake/sleep fade) every 15 ms.
   static uint32_t lastLight = 0, lastBright = 0;
   // Light-sensor gestures, sampled every 20 ms. A finger on the sensor makes the reading jump far
-  // from the room level (lightAvg). Under 0.7 s it is a tap (taps 0.45 s apart are counted together);
+  // from the room level (lightAvg). Under 0.7 s it is a tap (taps under 0.35 s apart are counted together; a third tap acts at once);
   // longer is a hold. Readings while covered do not move lightAvg, and a change that lasts longer than
   // 3 s (room light switched; 60 s while editing a value) becomes the new room level.
   static bool covered = false, holdFired = false;
@@ -2170,7 +2207,7 @@ void loop() {
       else if (holdFired && now - holdRepeatAt >= 500) { holdRepeatAt = now; onHold(false); }
     }
     if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
-    if (tapCount && !covered && now - lastRelease > 450) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 3)); tapCount = 0; }
+    if (tapCount && !covered && (tapCount >= 3 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 3)); tapCount = 0; }
   }
   if (now - lastBright >= 15) {
     lastBright = now;
@@ -2213,9 +2250,9 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (now - lastOled > (secAnimating() ? 25u : 250u)) { lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() ? 25u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   ArduinoOTA.handle();
   if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));
-  delay(10);
+  delay(2);
 }
