@@ -1,31 +1,36 @@
 package com.smartsentinel.ui.history
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,183 +41,178 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
-import com.patrykandpatrick.vico.compose.cartesian.CartesianMeasuringContext
-import com.patrykandpatrick.vico.compose.cartesian.Zoom
-import com.patrykandpatrick.vico.compose.cartesian.axis.Axis
-import com.patrykandpatrick.vico.compose.cartesian.axis.HorizontalAxis
-import com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxis
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianChartModelProducer
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianLayerRangeProvider
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianValueFormatter
-import com.patrykandpatrick.vico.compose.cartesian.data.lineSeries
-import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
-import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
-import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
-import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
-import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
-import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
-import com.patrykandpatrick.vico.compose.common.Fill
-import com.patrykandpatrick.vico.compose.common.ProvideVicoTheme
-import com.patrykandpatrick.vico.compose.m3.common.rememberM3VicoTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartsentinel.R
 import com.smartsentinel.data.HistoryResponse
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
+import com.smartsentinel.ui.components.containerTransform
+import com.smartsentinel.ui.home.pmLevel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** One line on a chart: its label, colour and (x = 5-minute slot from the first point, y) pairs without gaps' nulls. */
-private data class Series(val label: String, val color: Color, val xs: List<Int>, val ys: List<Double>)
-
 /**
- * History charts (Vico, themed from the Material 3 colour scheme): desk and outdoor temperature, desk and
- * outdoor humidity, and outdoor PM2.5, for the last 24 hours or 7 days. A segmented button picks the range,
- * as in the M3 segmented-button guidance (2 to 5 related choices, one selected).
+ * Detail page for one metric, opened from its card on the dashboard (container transform).
+ * Top to bottom, following the Material data-visualization guidance: the current value as the focal
+ * point (emphasized type), a plain-language status with an icon (never colour alone), the time-range
+ * data control, the legend above the chart (mobile), the chart, then the key points annotated in
+ * words: highest and lowest with their times, and the average.
  */
 @Composable
-fun HistoryScreen(vm: SentinelViewModel, nav: Nav) {
-    var days7 by rememberSaveable { mutableStateOf(false) }
+fun HistoryScreen(vm: SentinelViewModel, nav: Nav, metricKey: String) {
+    val metric = Metric.of(metricKey)
+    val state by vm.state.collectAsStateWithLifecycle()
+    var week by rememberSaveable { mutableStateOf(false) }
     var data by remember { mutableStateOf<HistoryResponse?>(null) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(days7) {
+    LaunchedEffect(week) {
         loading = true
-        val r = vm.history(if (days7) 168 else 24)
+        val r = vm.history(if (week) 168 else 24)
         failed = r == null
         if (r != null) data = r
         loading = false
     }
+    val st = state
+    val main = data?.series(metric.col)
+    val outside = metric.outCol?.let { data?.series(it) }
+    val primary = MaterialTheme.colorScheme.primary
+    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
+    val mainLabel = stringResource(if (metric == Metric.PM) R.string.history_outside else R.string.history_desk)
+    val outLabel = stringResource(R.string.history_outside)
 
-    val desk = stringResource(R.string.history_desk)
-    val outside = stringResource(R.string.history_outside)
-    val cDesk = MaterialTheme.colorScheme.primary
-    val cOut = MaterialTheme.colorScheme.tertiary
-    val titles = listOf(stringResource(R.string.temperature), stringResource(R.string.humidity), stringResource(R.string.history_pm25))
-    AppScaffold(title = stringResource(R.string.history_title), onBack = nav::back) { padding ->
-        val dir = LocalLayoutDirection.current
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(360.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+    AppScaffold(title = stringResource(metric.title), onBack = nav::back, modifier = Modifier.containerTransform("metric-${metric.key}")) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (st != null) CurrentValue(metric, metric.current(st), metric.normalRange(st))
+
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(R.string.history_24h, R.string.history_7d).forEachIndexed { i, label ->
                         SegmentedButton(
-                            selected = days7 == (i == 1),
-                            onClick = { days7 = i == 1 },
+                            selected = week == (i == 1),
+                            onClick = { week = i == 1 },
                             shape = SegmentedButtonDefaults.itemShape(i, 2),
                         ) { Text(stringResource(label)) }
                     }
                 }
-            }
-            val d = data
-            when {
-                d == null && loading -> item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { ContainedLoadingIndicator() }
-                }
-                d == null || d.points.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        stringResource(if (failed) R.string.history_failed else R.string.history_empty),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-                else -> {
-                    val t0 = d.points.first()[0]!!.toLong()
-                    fun series(label: String, color: Color, col: Int): Series {
-                        val xs = ArrayList<Int>(); val ys = ArrayList<Double>()
-                        for (p in d.points) {
-                            val v = p.getOrNull(col) ?: continue
-                            xs += ((p[0]!!.toLong() - t0) / d.interval).toInt(); ys += v
+
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        when {
+                            main == null && loading -> Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { ContainedLoadingIndicator() }
+                            main == null || main.isEmpty -> Text(
+                                stringResource(if (failed) R.string.history_failed else R.string.history_empty),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            else -> {
+                                val lines = listOfNotNull(
+                                    ChartLine(main, primary, mainLabel, emphasized = true),
+                                    outside?.takeIf { !it.isEmpty }?.let { ChartLine(it, neutral, outLabel, emphasized = false) },
+                                )
+                                if (lines.size > 1) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                                        lines.forEach { LegendItem(it) }
+                                    }
+                                }
+                                MetricChart(
+                                    lines = lines,
+                                    metric = metric,
+                                    week = week,
+                                    normalRange = st?.let { metric.normalRange(it) },
+                                    rangeLabel = stringResource(R.string.metric_range_label),
+                                    limit = metric.limit,
+                                    limitLabel = stringResource(R.string.metric_limit_label),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(stringResource(R.string.metric_hold_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
-                        return Series(label, color, xs, ys)
                     }
-                    val charts = listOf(
-                        Triple(titles[0], "°C", listOf(series(desk, cDesk, 1), series(outside, cOut, 4))),
-                        Triple(titles[1], "%", listOf(series(desk, cDesk, 2), series(outside, cOut, 5))),
-                        Triple(titles[2], "µg/m³", listOf(series(outside, cOut, 3))),
-                    )
-                    charts.forEach { (title, unit, lines) -> item { ChartCard(title, unit, t0, d.interval, days7, lines) } }
                 }
+
+                if (main != null && !main.isEmpty) Summary(metric, main, week)
             }
         }
     }
 }
 
+/** The value now in emphasized display type, with a status line that pairs an icon with words. */
 @Composable
-private fun ChartCard(title: String, unit: String, t0: Long, interval: Int, week: Boolean, all: List<Series>) {
-    val lines = all.filter { it.ys.isNotEmpty() }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Text("$title ($unit)", style = MaterialTheme.typography.titleMedium)
-            if (lines.isEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(stringResource(R.string.history_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                return@Column
-            }
-            Spacer(Modifier.height(4.dp))
-            lines.forEach { s ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-                    Surface(color = s.color, shape = CircleShape, modifier = Modifier.size(10.dp)) {}
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${s.label}: " + stringResource(R.string.history_stats, "%.1f".format(s.ys.min()), "%.1f".format(s.ys.average()), "%.1f".format(s.ys.max())),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            val producer = remember { CartesianChartModelProducer() }
-            LaunchedEffect(lines) {
-                producer.runTransaction { lineSeries { lines.forEach { series(it.xs, it.ys) } } }
-            }
-            // Labels: clock time every 4 hours for a day, weekday every day for a week (x counts 5-minute slots).
-            val slotsPerLabel = (if (week) 24 * 3600 else 4 * 3600) / interval
-            val fmt = remember(week) { SimpleDateFormat(if (week) "EEE" else "HH:mm", Locale.getDefault()) }
-            val timeFormatter = remember(t0, interval, week) {
-                object : CartesianValueFormatter {
-                    override fun format(context: CartesianMeasuringContext, value: Double, verticalAxisPosition: Axis.Position.Vertical?): CharSequence =
-                        fmt.format(Date((t0 + value.toLong() * interval) * 1000))
-                }
-            }
-            ProvideVicoTheme(rememberM3VicoTheme()) {
-                CartesianChartHost(
-                    chart = rememberCartesianChart(
-                        rememberLineCartesianLayer(
-                            lineProvider = LineCartesianLayer.LineProvider.series(
-                                lines.map { s ->
-                                    LineCartesianLayer.rememberLine(
-                                        fill = LineCartesianLayer.LineFill.single(Fill(s.color)),
-                                        areaFill = null,
-                                    )
-                                }
-                            ),
-                            rangeProvider = remember { CartesianLayerRangeProvider.auto() },  // fit the data, not from 0
-                        ),
-                        startAxis = VerticalAxis.rememberStart(),
-                        bottomAxis = HorizontalAxis.rememberBottom(
-                            valueFormatter = timeFormatter,
-                            itemPlacer = remember(slotsPerLabel) { HorizontalAxis.ItemPlacer.aligned(spacing = { slotsPerLabel }) },
-                        ),
-                    ),
-                    modelProducer = producer,
-                    scrollState = rememberVicoScrollState(scrollEnabled = false),
-                    zoomState = rememberVicoZoomState(zoomEnabled = false, initialZoom = Zoom.Content),
-                    modifier = Modifier.fillMaxWidth().height(200.dp),
-                )
-            }
+private fun CurrentValue(metric: Metric, value: Double?, range: ClosedFloatingPointRange<Double>?) {
+    Column(Modifier.padding(top = 8.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displayLargeEmphasized)
+            Text(metric.unit, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+        }
+        if (value == null) return
+        val (ok, text) = when {
+            metric == Metric.PM -> (value <= 37.5) to stringResource(pmLevel(value))
+            range == null -> true to ""
+            value > range.endInclusive -> false to stringResource(R.string.metric_above, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
+            value < range.start -> false to stringResource(R.string.metric_below, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
+            else -> true to stringResource(R.string.metric_normal, metric.format(range.start), metric.format(range.endInclusive), metric.unit)
+        }
+        if (text.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                contentDescription = null,
+                tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(text, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+/** Legend entry: a short sample of the line (solid or dashed) and its name. */
+@Composable
+private fun LegendItem(l: ChartLine) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(width = 20.dp, height = 12.dp)) {
+            drawLine(
+                l.color, start = Offset(0f, size.height / 2), end = Offset(size.width, size.height / 2),
+                strokeWidth = (if (l.emphasized) 3.dp else 2.dp).toPx(),
+                pathEffect = if (l.emphasized) null else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(l.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Highest, lowest and average over the shown period, with the time of each extreme (annotations). */
+@Composable
+private fun Summary(metric: Metric, s: MetricSeries, week: Boolean) {
+    val fmt = remember(week) { SimpleDateFormat(if (week) "EEE HH:mm" else "HH:mm", Locale.getDefault()) }
+    fun time(i: Int) = fmt.format(Date((s.t0 + (s.xs[i] * 60).toLong()) * 1000))
+    val hi = s.ys.indices.maxBy { s.ys[it] }
+    val lo = s.ys.indices.minBy { s.ys[it] }
+    data class Row3(val icon: androidx.compose.ui.graphics.vector.ImageVector, val label: String, val value: String, val at: String?)
+    val rows = listOf(
+        Row3(Icons.Filled.ArrowUpward, stringResource(R.string.metric_highest), metric.format(s.ys[hi]) + " " + metric.unit, time(hi)),
+        Row3(Icons.Filled.ArrowDownward, stringResource(R.string.metric_lowest), metric.format(s.ys[lo]) + " " + metric.unit, time(lo)),
+        Row3(Icons.Filled.Functions, stringResource(R.string.metric_average), metric.format(s.ys.average()) + " " + metric.unit, null),
+    )
+    Column {
+        rows.forEachIndexed { i, r ->
+            SegmentedListItem(
+                shapes = ListItemDefaults.segmentedShapes(i, rows.size),
+                modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+                leadingContent = { Icon(r.icon, contentDescription = null) },
+                supportingContent = r.at?.let { { Text(stringResource(R.string.metric_at, it)) } },
+                trailingContent = { Text(r.value, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface) },
+            ) { Text(r.label) }
         }
     }
 }

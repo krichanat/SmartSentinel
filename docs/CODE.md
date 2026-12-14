@@ -153,7 +153,28 @@
   - โหมดตัวอย่าง (demo) สร้างข้อมูลปลอมให้ลองแอปได้โดยไม่ต้องมีบอร์ด
 
 ### หน้าใหม่
-- `history/HistoryScreen.kt`: กราฟ Vico (`compose-m3`) 3 การ์ด เลือก 24 ชม./7 วันด้วย `SingleChoiceSegmentedButtonRow` แกน X เป็นเลขช่อง 5 นาที, แกน Y ใช้ `CartesianLayerRangeProvider.auto()` เส้นจะไม่แบนเพราะเริ่มที่ 0
+- **หน้าละเอียดของแต่ละค่า** (`history/`) ทำตามคู่มือ data visualization ของ Material (m2.material.io/design/communication/data-visualization):
+  - `Metric.kt`: ค่าที่วัดได้ 3 อย่าง (อุณหภูมิ ความชื้น PM2.5) แต่ละอย่างมีคอลัมน์ใน `/api/history` หน่วย และช่วงปกติ
+  - `MetricChart.kt`: กราฟเส้น Vico
+    - เส้นหลักใช้สี primary เส้นนอกบ้านเป็นสีกลางแบบเส้นประ
+    - ช่วงปกติเป็นแถบ (`HorizontalBox`) และมาตรฐาน PM2.5 37.5 เป็นเส้น (`HorizontalLine`)
+    - แตะค้างแล้วขึ้นเวลากับค่า (marker)
+    - โหมด `compact` เป็นเส้นเล็กไม่มีแกน ใช้บนการ์ดหน้าแรก
+  - `HistoryScreen.kt`: เรียงจากบนลงล่างเป็น
+    1. ค่าตอนนี้ (`displayLargeEmphasized`)
+    2. สถานะ (ไอคอนคู่กับข้อความ ไม่ใช้สีอย่างเดียว)
+    3. ปุ่ม 24 ชม./7 วัน
+    4. legend เหนือกราฟ
+    5. กราฟ
+    6. สูงสุด ต่ำสุด เฉลี่ย พร้อมเวลา (`SegmentedListItem`)
+- **การเปลี่ยนหน้า** (`AppNav.kt`, `components/Transitions.kt`) ใช้ transition patterns ของ M3:
+  - สลับแท็บใช้ `FadeThroughNavigationTransitions`
+  - เข้าหน้าลึกขึ้นหรือย้อนกลับใช้ `HorizontalSharedAxisNavigationTransitions` (ทั้งสองตัวมาจาก material3 1.6.0-alpha02)
+  - การ์ดที่เปิดหน้าใหม่ใช้ container transform ผ่าน `SharedTransitionLayout` + `sharedBounds`
+- **หน้าแรก** (`home/HomeScreen.kt`):
+  - การ์ดสถานะเป็น hero moment หนึ่งจุด ใช้ `MaterialShapes.Cookie9Sided` และตัวอักษร emphasized
+  - การ์ดค่าแต่ละตัวมีค่าตอนนี้กับเส้น 24 ชม.
+  - การ์ด Google Home มีปุ่มเชื่อมในตัว
 - `ghome/GoogleHomeScreen.kt`: ปุ่มเพิ่มเรียก `Matter.getCommissioningClient(context).commissionDevice()` พร้อม `setOnboardingPayload` (จาก QR ที่ตัวหลักส่งมา) แล้วเปิดหน้าของ Play services ด้วย `StartIntentSenderForResult`, ปุ่มรีเซ็ตมี `AlertDialog` ยืนยัน
 - `settings/WeatherSettings.kt`: "ใช้ตำแหน่งของโทรศัพท์" ใช้ `LocationManager.getCurrentLocation` (ตำแหน่งคร่าวๆ) แล้วตั้งชื่อด้วย `Geocoder` แบบ listener (API 33)
 

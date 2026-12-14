@@ -59,7 +59,8 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3:1.5.0")
+    // 1.6 alpha: Google's Material 3 navigation transitions (FadeThrough / HorizontalSharedAxis NavigationTransitions).
+    implementation("androidx.compose.material3:material3:1.6.0-alpha02")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.material3.adaptive:adaptive:1.3.0")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")

@@ -1,6 +1,16 @@
 package com.smartsentinel.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.FadeThroughNavigationTransitions
+import androidx.compose.material3.HorizontalSharedAxisNavigationTransitions
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.toRoute
+import com.smartsentinel.ui.components.LocalNavAnimatedScope
+import com.smartsentinel.ui.components.LocalSharedTransitionScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -64,7 +74,7 @@ import kotlin.reflect.KClass
 @Serializable object AlertsRoute
 @Serializable object SettingsRoute
 @Serializable object PairRoute
-@Serializable object HistoryRoute
+@Serializable data class HistoryRoute(val metric: String = "temp")
 @Serializable object GoogleHomeRoute
 
 private data class TopLevel(val route: Any, val cls: KClass<*>, val label: Int, val icon: ImageVector, val selectedIcon: ImageVector)
@@ -81,7 +91,7 @@ private val topLevels = listOf(
 class Nav(private val c: NavHostController) {
     fun back() { c.popBackStack() }
     fun pair() = c.navigate(PairRoute) { launchSingleTop = true }
-    fun history() = c.navigate(HistoryRoute) { launchSingleTop = true }
+    fun history(metric: String = "temp") = c.navigate(HistoryRoute(metric)) { launchSingleTop = true }
     fun googleHome() = c.navigate(GoogleHomeRoute) { launchSingleTop = true }
     fun tab(route: Any) = c.navigate(route) {
         popUpTo(c.graph.findStartDestination().id) { saveState = true }
@@ -121,15 +131,32 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
     }
 
     val host = @Composable { modifier: Modifier ->
-        NavHost(controller, startDestination = HomeRoute, modifier = modifier) {
-            composable<HomeRoute> { HomeScreen(vm, nav) }
-            composable<CameraRoute> { CameraScreen(vm) }
-            composable<DevicesRoute> { DevicesScreen(vm, nav) }
-            composable<AlertsRoute> { AlertsScreen(vm) }
-            composable<SettingsRoute> { SettingsScreen(vm, nav) }
-            composable<PairRoute> { PairScreen(vm, nav) }
-            composable<HistoryRoute> { com.smartsentinel.ui.history.HistoryScreen(vm, nav) }
-            composable<GoogleHomeRoute> { com.smartsentinel.ui.ghome.GoogleHomeScreen(vm, nav) }
+        // Material 3 transition patterns, using Google's own transition specs from material3:
+        // top-level destinations (navigation bar / rail) → fade through; going deeper and back →
+        // horizontal shared axis (forward / backward). Cards that open a page also share their bounds
+        // with it (container transform, see components/Transitions.kt).
+        fun AnimatedContentTransitionScope<NavBackStackEntry>.peers() =
+            topLevels.any { initialState.destination.hasRoute(it.cls) } && topLevels.any { targetState.destination.hasRoute(it.cls) }
+        SharedTransitionLayout(modifier) {
+            CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                NavHost(
+                    controller,
+                    startDestination = HomeRoute,
+                    enterTransition = { if (peers()) FadeThroughNavigationTransitions.transform().targetContentEnter else HorizontalSharedAxisNavigationTransitions.forwardTransform().targetContentEnter },
+                    exitTransition = { if (peers()) FadeThroughNavigationTransitions.transform().initialContentExit else HorizontalSharedAxisNavigationTransitions.forwardTransform().initialContentExit },
+                    popEnterTransition = { if (peers()) FadeThroughNavigationTransitions.transform().targetContentEnter else HorizontalSharedAxisNavigationTransitions.backwardTransform().targetContentEnter },
+                    popExitTransition = { if (peers()) FadeThroughNavigationTransitions.transform().initialContentExit else HorizontalSharedAxisNavigationTransitions.backwardTransform().initialContentExit },
+                ) {
+                    composable<HomeRoute> { Dest(this) { HomeScreen(vm, nav) } }
+                    composable<CameraRoute> { Dest(this) { CameraScreen(vm) } }
+                    composable<DevicesRoute> { Dest(this) { DevicesScreen(vm, nav) } }
+                    composable<AlertsRoute> { Dest(this) { AlertsScreen(vm) } }
+                    composable<SettingsRoute> { Dest(this) { SettingsScreen(vm, nav) } }
+                    composable<PairRoute> { Dest(this) { PairScreen(vm, nav) } }
+                    composable<HistoryRoute> { e -> Dest(this) { com.smartsentinel.ui.history.HistoryScreen(vm, nav, e.toRoute<HistoryRoute>().metric) } }
+                    composable<GoogleHomeRoute> { Dest(this) { com.smartsentinel.ui.ghome.GoogleHomeScreen(vm, nav) } }
+                }
+            }
         }
     }
 
@@ -178,6 +205,11 @@ fun SentinelNavHost(vm: SentinelViewModel = viewModel()) {
     }
     }
 }
+
+/** Gives a destination's content its animated scope, for shared-bounds (container transform) modifiers. */
+@Composable
+private fun Dest(scope: AnimatedVisibilityScope, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalNavAnimatedScope provides scope, content = content)
 
 /** Maps an error key from a failed action to a message for the snackbar. */
 private fun actionError(key: String): Int = when (key) {

@@ -299,4 +299,20 @@
     <string name="gh_control_ready">เชื่อมแล้ว · %1$d อุปกรณ์</string>
     <string name="gh_unavailable">มือถือเครื่องนี้ใช้ Google Home APIs ไม่ได้ ลองอัปเดต Google Play services แล้วลองใหม่</string>
     <string name="gh_matter_title">ตัวหลักแบบอุปกรณ์ Matter</string>
+    <string name="status_ok_body">ทุกค่าอยู่ในช่วงที่ตั้งไว้</string>
+    <string name="status_alert_body">ดูค่าที่ผิดปกติด้านล่าง</string>
+    <string name="metric_short_normal">ปกติ</string>
+    <string name="metric_short_high">สูงเกินไป</string>
+    <string name="metric_short_low">ต่ำเกินไป</string>
+    <string name="metric_normal">ปกติ · แจ้งเตือนถ้าต่ำกว่า %1$s หรือสูงกว่า %2$s %3$s</string>
+    <string name="metric_above">สูงกว่าช่วงที่ตั้งไว้ (%1$s–%2$s %3$s)</string>
+    <string name="metric_below">ต่ำกว่าช่วงที่ตั้งไว้ (%1$s–%2$s %3$s)</string>
+    <string name="metric_range_label">ช่วงปกติ</string>
+    <string name="metric_limit_label">มาตรฐานไทย 37.5</string>
+    <string name="metric_hold_hint">แตะค้างที่กราฟเพื่อดูค่าในแต่ละช่วงเวลา</string>
+    <string name="metric_highest">สูงสุด</string>
+    <string name="metric_lowest">ต่ำสุด</string>
+    <string name="metric_average">เฉลี่ย</string>
+    <string name="metric_at">เวลา %1$s</string>
+    <string name="outside_temp">นอกบ้าน %1$s °C</string>
 </resources>

@@ -16,6 +16,26 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
                                 camera 192.168.4.2 :80 / stream :81 (X-Sentinel-Key)
 ```
 
+<p align="center">
+  <img src="screenshots/phone_20x9_native_1_home.png" width="24%" alt="Home">
+  <img src="screenshots/phone_20x9_native_2_camera.png" width="24%" alt="Camera">
+  <img src="screenshots/phone_20x9_native_3_devices.png" width="24%" alt="Devices">
+  <img src="screenshots/phone_20x9_native_5_settings.png" width="24%" alt="Settings">
+</p>
+
+<sub>Screenshots are from before the dashboard redesign of December 2026. More sizes (tablets, landscape, 16:9 to 21:9) are in [screenshots/](screenshots).</sub>
+
+## Contents
+
+- [Features](#features)
+- [Repository layout](#repository-layout)
+- [Hardware and wiring](#hardware-and-wiring-esp32-s3-devkit)
+- [Build and flash](#build-and-flash)
+- [Setup](#setup)
+- [Google Home](#google-home)
+- [Documentation](#documentation)
+- [License](#license)
+
 ## Features
 
 **Hub screen (128×64 OLED)**
@@ -51,7 +71,11 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 - It blinks the RGB LED (optional), shows the alert on the screen and notifies the phone.
 
 **App:** five tabs.
-- **Home:** overview.
+- **Home:** an at-a-glance dashboard. One status card says whether everything is fine. Temperature, humidity and outdoor PM2.5 cards each show the value now and a small 24-hour line. Tap a card to open its detail page, which has:
+  - the value now;
+  - 24-hour and 7-day charts, with the normal range shaded and the Thai PM2.5 standard drawn as a line;
+  - press and hold on the chart to read any point;
+  - the highest, lowest and average values.
 - **Camera:** live view, snapshot, flip and mirror, resolution.
 - **Devices:** RGB LED colour, two GPIO outputs, camera light, Google Home.
 - **Alerts:** limits and history.
@@ -68,7 +92,19 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 - After too many failed tokens the hub locks for 60 s and notifies the app.
 - OTA updates work on the LAN only and are password protected.
 
-Full user guide (Thai): [docs/USER-GUIDE.md](docs/USER-GUIDE.md) · Code walkthrough: [docs/CODE.md](docs/CODE.md)
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| [`firmware/sentinel-hub`](firmware/sentinel-hub) | ESP32-S3 hub firmware (Arduino, esp32 core 4.x): web API, OLED UI, sensors, alerts, Matter, cloud link |
+| [`firmware/sentinel-cam`](firmware/sentinel-cam) | ESP32-CAM firmware: stream and snapshots for the hub only |
+| [`android`](android) | Android app (Kotlin, Jetpack Compose, Material 3 Expressive) |
+| [`cloud`](cloud) | Cloudflare Worker for Google Home cloud-to-cloud and Report State |
+| [`tools`](tools) | `gen-secrets.sh` (per-install keys and certificate), `get-home-sdk.sh` (Google Home APIs SDK) |
+| [`docs`](docs) | User guide, code walkthrough, wiring diagram |
+| [`screenshots`](screenshots) | App screenshots on phones and tablets |
+
+Secrets are never committed: `firmware/*/secrets.h`, `cloud/.secrets.env` and `cloud/.homegraph-key.pem` are git-ignored, and every install generates its own.
 
 ## Hardware and wiring (ESP32-S3 DevKit)
 
@@ -143,6 +179,16 @@ The app tries these in order: home address → `sentinel.local` → the hub's Wi
 
 ## Google Home
 
+There are three separate links to Google Home. Use one or more of them:
+
+| | What it does | Needs |
+|---|---|---|
+| [Matter](#matter) | The hub joins Google Home directly as a Matter device | A Google Home hub (Nest speaker or display, Google TV, Nest Wifi Pro) |
+| [Cloud-to-cloud](#without-a-google-home-hub-cloud-to-cloud) | Google Home controls the hub through a small Cloudflare Worker; Report State keeps values live | A free Cloudflare account and a Google Home Developer Console project |
+| [App → Google Home](#controlling-google-home-from-the-app) | The Android app lists and switches the lights, plugs and switches already in your Google Home | Google Home APIs SDK and an Android OAuth client; your account as a test user |
+
+### Matter
+
 The hub is a **Matter** device over Wi-Fi with four endpoints: temperature sensor, humidity sensor, on/off plug (the screen) and colour light (the RGB LED).
 
 - The setup code is random per hub and kept in NVS. The app shows it, the hub menu shows a QR code, and the app's **Add to Google Home** button starts Google Play services' Matter commissioning (`play-services-home`).
@@ -165,19 +211,29 @@ Setup:
 4. Google Home Developer Console → Cloud-to-cloud: client ID and secret, Authorization URL `https://<worker>/oauth/authorize`, Token URL `https://<worker>/oauth/token`, Fulfillment URL `https://<worker>/smarthome`.
 5. Google Home app → Add → Works with Google → search for the integration (shown as "[test]") → type the link code.
 
-**Report State.** The Worker also pushes state changes to Google's HomeGraph, so Google Home shows live values without polling:
+#### Report State
+
+The Worker also pushes state changes to Google's HomeGraph, so Google Home shows live values without polling:
 
 1. Google Cloud console (same project) → enable the HomeGraph API → create a service account (no role needed).
 2. Make a key pair locally (`openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout key.pem -out cert.pem -subj /CN=homegraph`), upload `cert.pem` under the service account's Keys → Add key → Upload existing key.
 3. `npx wrangler secret put HG_KEY` with the private key (PKCS#8 PEM) and `HG_EMAIL` with the service account email.
 
-**Controlling Google Home from the app** (Google Home APIs 1.12, `ghome/SdkHomeBridge.kt`):
+### Controlling Google Home from the app
+
+Uses Google Home APIs 1.12 (`android/.../ghome/SdkHomeBridge.kt`). Setup:
 
 1. `tools/get-home-sdk.sh` downloads the SDK (not on Google Maven) into `android/third_party/home-sdk`. Downloading means agreeing to the Terms of Service for Google Home Developers.
 2. Google Cloud console → Google Auth Platform: External audience in Testing, add your Google account as a test user, then an **Android** OAuth client with package `com.smartsentinel` and the SHA-1 of the key that signs the APK (`keytool -list -v -keystore ~/.android/debug.keystore`).
 3. In the app: Google Home → **Connect Google Home** → pick the account and the home. The app lists that home's lights, plugs and switches and switches them.
 
 While the app is unverified only test users (up to 100) can connect; anyone else sees "Access blocked".
+
+## Documentation
+
+- [docs/USER-GUIDE.md](docs/USER-GUIDE.md): user guide in Thai. Covers every screen, the hub menu and troubleshooting.
+- [docs/CODE.md](docs/CODE.md): code walkthrough in Thai. Covers firmware, app and Worker.
+- [README.th.md](README.th.md): this page in Thai, as a setup checklist.
 
 ## License
 

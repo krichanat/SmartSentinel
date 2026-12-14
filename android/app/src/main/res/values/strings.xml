@@ -300,4 +300,20 @@
     <string name="gh_control_ready">Connected · %1$d devices</string>
     <string name="gh_unavailable">This phone can’t use the Google Home APIs. Update Google Play services and try again.</string>
     <string name="gh_matter_title">The hub as a Matter device</string>
+    <string name="status_ok_body">Everything is within the range you set.</string>
+    <string name="status_alert_body">Check the readings below.</string>
+    <string name="metric_short_normal">Normal</string>
+    <string name="metric_short_high">Too high</string>
+    <string name="metric_short_low">Too low</string>
+    <string name="metric_normal">Normal · alert below %1$s or above %2$s %3$s</string>
+    <string name="metric_above">Above your range (%1$s–%2$s %3$s)</string>
+    <string name="metric_below">Below your range (%1$s–%2$s %3$s)</string>
+    <string name="metric_range_label">Normal range</string>
+    <string name="metric_limit_label">Thai standard 37.5</string>
+    <string name="metric_hold_hint">Touch and hold the chart to see the value at any time.</string>
+    <string name="metric_highest">Highest</string>
+    <string name="metric_lowest">Lowest</string>
+    <string name="metric_average">Average</string>
+    <string name="metric_at">at %1$s</string>
+    <string name="outside_temp">Outside %1$s °C</string>
 </resources>

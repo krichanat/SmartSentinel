@@ -94,16 +94,25 @@ $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel
 
 ## 6. Google Home
 
-แอปคุยกับ Google Home ผ่าน **Google Home APIs for Android** แล้วส่งรายชื่อและสถานะอุปกรณ์ไปแสดงบนจอ OLED (`POST /api/ghome`)
+มี 3 ทาง เลือกใช้ทางไหนก็ได้ หรือใช้หลายทางพร้อมกัน:
 
-ตอนนี้โค้ดมีอินเทอร์เฟซ `GoogleHomeBridge` พร้อมโหมดตัวอย่าง (`DemoHomeBridge`) ส่วนตัวเชื่อมจริงต้องใช้ SDK ที่โหลดได้หลังลงทะเบียนเท่านั้น:
+| ทาง | ทำอะไรได้ | ต้องมี |
+|---|---|---|
+| Matter | ตัวหลักเข้า Google Home โดยตรง | ฮับ Google Home (Nest Mini/Audio/Hub, Google TV, Nest Wifi Pro) |
+| Cloud-to-cloud | Google Home สั่งตัวหลักผ่าน Cloudflare Worker (`cloud/`) และมี Report State ให้ค่าขึ้นสด | บัญชี Cloudflare (ฟรี) กับโปรเจกต์ใน Google Home Developer Console |
+| แอป → Google Home | แอปเราแสดงและเปิด/ปิดไฟ ปลั๊ก สวิตช์ที่อยู่ใน Google Home | SDK ของ Google Home APIs กับ OAuth client แบบ Android และบัญชีต้องเป็น test user |
 
-1. เข้า <https://developers.home.google.com/apis/android> แล้วล็อกอินบัญชี Google ที่ใช้กับ Google Home
-2. ใน Google Cloud Console สร้าง project และ OAuth client แบบ Android โดยใส่ package `com.smartsentinel` กับ SHA-1 ของ keystore
-   - ดู SHA-1 ได้จากคำสั่ง `./gradlew signingReport`
-3. ใส่บัญชีตัวเองเป็น test user ในหน้า OAuth consent
-4. ดาวน์โหลดไฟล์ SDK (`.aar`) แล้ววางใน `android/app/libs/` และเพิ่ม `implementation(files("libs/..."))`
-5. เขียนคลาสใหม่ที่ implement `GoogleHomeBridge` (มีแค่ `status`, `devices` และ `setOn`) แล้วเปลี่ยน `realHome` ใน `HubRepository` จาก `UnavailableHomeBridge()` เป็นคลาสนั้น
+ขั้นตอนตั้งค่าแต่ละทางอยู่ใน [README ภาษาอังกฤษ หัวข้อ Google Home](README.md#google-home)
+
+**สรุปทางแอป → Google Home:**
+1. รัน `tools/get-home-sdk.sh` เพื่อโหลด SDK มาไว้ที่ `android/third_party/home-sdk` (การโหลดถือว่ายอมรับเงื่อนไขของ Google Home Developers)
+2. ใน Google Cloud → Google Auth Platform:
+   - ตั้ง Audience เป็น External แบบ Testing
+   - เพิ่มบัญชีตัวเองเป็น test user
+   - สร้าง OAuth client แบบ **Android** ใส่ package `com.smartsentinel` กับ SHA-1 ของ keystore ที่ใช้เซ็นแอป
+3. ในแอป: หน้า Google Home → กด **เชื่อม Google Home** → เลือกบัญชีกับบ้าน
+
+ระหว่างที่แอปยังไม่ผ่านการยืนยันของ Google จะเชื่อมได้เฉพาะ test user (ไม่เกิน 100 คน)
 
 ## 7. ทดสอบหน้าจอ
 

@@ -53,6 +53,11 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     fun connectHome() = viewModelScope.launch { repo.home.value.connect() }
     suspend fun snapshot(): Bitmap? = repo.snapshot()
     suspend fun history(hours: Int) = repo.history(hours)
+
+    private val _day = kotlinx.coroutines.flow.MutableStateFlow<com.smartsentinel.data.HistoryResponse?>(null)
+    /** The last 24 hours, for the small charts on the dashboard. */
+    val day: kotlinx.coroutines.flow.StateFlow<com.smartsentinel.data.HistoryResponse?> = _day
+    fun refreshDay() = viewModelScope.launch { repo.history(24)?.let { _day.value = it } }
     fun cameraFrames() = repo.cameraFrames()
 
     /** Calls [done] with null on success or an error key. */
