@@ -1,7 +1,7 @@
 // Voice: wake word and voice match. See voice.h.
 //
 // Audio path: MAX4466 -> GPIO5 -> ADC1 continuous mode (DMA). ADC1 converts the microphone and the light
-// sensor (twice, see audioTask) in turn at 48 kHz, so each reading gets 16 kHz. The microphone samples have their DC level removed, are
+// sensor (four times, see audioTask) in turn at 80 kHz, so each reading gets 16 kHz. The microphone samples have their DC level removed, are
 // scaled to 16 bits, kept in a 2 s ring buffer, and fed to WakeNet 512 samples at a time.
 //
 // Wake word models are Espressif's (github.com/espressif/esp-sr, model/wakenet_model). The hub downloads the
@@ -29,6 +29,9 @@
 #include <esp_heap_caps.h>
 #include "esp_wn_iface.h"
 #include "esp_wn_models.h"
+#include "esp_mn_iface.h"
+#include "esp_mn_models.h"
+#include "esp_mn_speech_commands.h"
 #include "model_path.h"
 #include "dsps_fft2r.h"
 
@@ -46,7 +49,7 @@ const VoiceWord VOICE_WORDS[] = {
 const int VOICE_WORD_N = sizeof(VOICE_WORDS) / sizeof(VOICE_WORDS[0]);
 
 // esp-sr 2.6.2 (the version in this Arduino core), commit 7cbae15.
-static const char *MODEL_URL = "https://raw.githubusercontent.com/espressif/esp-sr/7cbae1567e854f8e5f667a0bfdb35c4d772fe21a/model/wakenet_model/";
+static const char *MODEL_URL = "https://raw.githubusercontent.com/espressif/esp-sr/7cbae1567e854f8e5f667a0bfdb35c4d772fe21a/model/";
 static const char *const MODEL_FILES[3] = {"_MODEL_INFO_", "wn9_index", "wn9_data"};
 struct ModelHash { uint32_t size[3]; const char *sha[3]; };
 static const ModelHash MODEL_HASH[] = {
@@ -59,6 +62,38 @@ static const ModelHash MODEL_HASH[] = {
   {{38, 1200, 289638}, {"2bc021ade56df1be648923d4a17eae3bab219d87fbfa6e7c3bd02ec620bb2443", "b463a5051d01bddc1f5723cddc8f3d5f11a6c750106694ca4aa0c8fdc235032c", "ad7dbe072d350534fc0d1cbc53b6e61185f392f49d0f29d953d1671b376b8a6e"}},
   {{39, 1200, 289638}, {"b2ab0beaca3250d714ad0b55a8460b1d178788f9e9c2ad6050a9855991d799d5", "b463a5051d01bddc1f5723cddc8f3d5f11a6c750106694ca4aa0c8fdc235032c", "331b953d9d666a1649aa2dcbe8998bc30361a57350ba5de414da6d50def4f970"}},
 };
+
+// The command model: MultiNet7 English (2.75 MB). It takes commands as plain English text and turns them
+// into sounds itself (grapheme-to-phoneme), so device names from the app work as they are.
+static const int MODEL_CMD = VOICE_WORD_N;  // model index of MultiNet; 0..VOICE_WORD_N-1 are the wake words
+static const char *CMD_MODEL = "mn7_en";
+
+struct ModelDesc {
+  const char *name, *dir;
+  uint8_t nf;
+  const char *files[4];
+  uint32_t size[4];
+  const char *sha[4];
+};
+
+static ModelDesc modelDesc(int m) {
+  if (m == MODEL_CMD)
+    return {CMD_MODEL, "multinet_model/mn7_en", 4, {"_MODEL_INFO_", "mn7_index", "mn7_data", "vocab"}, {158, 4656, 2739172, 7143},
+            {"efdf47e45817535e42c24c5bd5816b3d9fc54113aa7a6943b0d183823830929c", "f7234d8a6c6cdf8df7bb49ae86a48e8ecf20c2cd8ebc8f97665389169d50c6d3",
+             "f9d646f6301041d22de3dc3b1ae842ce9b314af6410b35814087d8042410a8e6", "a94f2dbc3b2783db2891763750aa028f2e1f583945b1696931529d80de61951c"}};
+  ModelDesc d = {VOICE_WORDS[m].id, "wakenet_model", 3, {}, {}, {}};
+  for (int i = 0; i < 3; i++) { d.files[i] = MODEL_FILES[i]; d.size[i] = MODEL_HASH[m].size[i]; d.sha[i] = MODEL_HASH[m].sha[i]; }
+  return d;
+}
+
+// esp-sr's command list calls flite_g2p() to turn a command's text into phonemes when none are given.
+// Its English dictionary is 595 KB, more than the app partition has left, so the phonemes come from the
+// app instead (CMUdict, mapped the way esp-sr's tool/multinet_g2p.py does) and every command is added with
+// them. This stub keeps the linker from pulling the library in; it is not called.
+extern "C" char *flite_g2p(const char *graphemes, int map_phonemes) {
+  (void)graphemes; (void)map_phonemes;
+  return strdup("");
+}
 
 // ---------- state ----------
 static const int SR = 16000;
@@ -88,18 +123,37 @@ static volatile int stage = 0;  // diagnostics: where the audio task is  // diag
 static int16_t *ring = nullptr;                // PSRAM
 static volatile uint32_t ringPos = 0;          // samples written so far (wraps every 74 hours, harmless)
 
-// wake word model, owned by the audio task
+// models, owned by the audio task
 static const esp_wn_iface_t *wn = nullptr;
 static model_iface_data_t *wnData = nullptr;
-static uint8_t *wnBuf = nullptr;               // packed model the loaded one points into
-static int wnWord = -1;
+static esp_mn_iface_t *mn = nullptr;
+static model_iface_data_t *mnData = nullptr;
+static uint8_t *modelBuf = nullptr;            // packed models the loaded ones point into
+static volatile int wnWord = -1;
+static volatile bool mnOn = false;             // the command model is loaded
 static uint8_t *volatile pendingBuf = nullptr; // handed over by the loader
 static volatile int pendingWord = -1;
+static volatile bool pendingCmd = false;
+static volatile bool releaseReq = false;      // the loader asks the audio task to free the models first
+
+// commands (the sketch sets them; the audio task gives them to MultiNet)
+static const int CMD_MAX = 48, CMD_LEN = 48;
+static char *cmdText = nullptr;                // [CMD_MAX][CMD_LEN], PSRAM
+static char *cmdPh = nullptr;                  // their phonemes, same layout
+static int16_t cmdIds[CMD_MAX];
+static int cmdN = 0;
+static volatile bool cmdDirty = false;
+static volatile bool listening = false;
+static uint32_t listenPos = 0;
+static volatile int lastCmd = -1;
+static volatile float lastCmdProb = 0;
+static char lastHeard[64] = "";
+static const int LIGHT_REPEAT = 4;  // light readings after each microphone reading (see audioTask)
 static volatile bool resetThreshold = false;
 
 static volatile const char *modelState = "off";
 static volatile int dlProgress = 0;
-static int lastFailWord = -1;  // a failed download is not retried until the word changes or the hub restarts
+static int lastFailKey = -1;  // a failed download is not retried until the choice changes or the hub restarts
 static volatile bool fsReady = false, loaderBusy = false;
 static volatile bool bootDone = false;  // Matter has started: its start needs the internal RAM the loader uses
 
@@ -296,7 +350,7 @@ static void appendSample(const float *e, uint8_t spot) {
 }
 
 // ---------- wake word ----------
-static void onWake() {
+static VoiceEvent onWake() {
   static float e[D];
   bool ok = analyse(e);
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -328,6 +382,7 @@ static void onWake() {
   lastConf = conf;
   xSemaphoreGive(lock);
   post(ev);
+  return ev;
 }
 
 static void applyThreshold() {
@@ -338,33 +393,56 @@ static void applyThreshold() {
   wn->set_det_threshold(wnData, constrain(base + d, 0.4f, 0.99f), 1);
 }
 
-// Swap in a model the loader finished. Runs on the audio task, the only user of WakeNet.
+// Frees the models (audio task only).
+static void releaseModels() {
+  listening = false;
+  if (mnData) { esp_mn_commands_free(); mn->destroy(mnData); mnData = nullptr; }
+  if (wnData) { wn->destroy(wnData); wnData = nullptr; }
+  if (modelBuf) { free(modelBuf); modelBuf = nullptr; }
+  wnWord = -1;
+  mnOn = false;
+}
+
+// MultiNet gets the commands the sketch set (audio task only: MultiNet is not shared).
+static void applyCommands() {
+  if (!mnData) return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  esp_mn_commands_clear();
+  for (int i = 0; i < cmdN; i++) esp_mn_commands_phoneme_add(cmdIds[i], cmdText + i * CMD_LEN, cmdPh + i * CMD_LEN);
+  xSemaphoreGive(lock);
+  esp_mn_error_t *err = esp_mn_commands_update();
+  if (err && err->num) for (int i = 0; i < err->num; i++) Serial.printf("[voice] command not accepted: %s\n", err->phrases[i]->string);
+  Serial.printf("[voice] %d commands\n", cmdN);
+}
+
+// Swap in the models the loader finished. Runs on the audio task, the only user of WakeNet and MultiNet.
 static void takeModel() {
   uint8_t *buf = pendingBuf;
   int word = pendingWord;
+  bool wantCmd = pendingCmd;
   pendingBuf = nullptr;
-  stage = 10;
-  if (wnData) { wn->destroy(wnData); wnData = nullptr; }
-  stage = 11;
+  releaseModels();
   srmodel_load(buf);
-  stage = 12;
   const char *name = VOICE_WORDS[word].id;
   wn = esp_wn_handle_from_name(name);
-  stage = 13;
-  // WakeNet makes many small allocations, which would all land in internal RAM (only blocks of 4 KB and
-  // up go to PSRAM by default). Send them to PSRAM while it is created.
+  // WakeNet and MultiNet make many small allocations, which would all land in internal RAM (only blocks
+  // of 4 KB and up go to PSRAM by default). Send them to PSRAM while the models are created.
   heap_caps_malloc_extmem_enable(16);
   if (wn) wnData = wn->create(name, DET_MODE_95);
-  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
-  stage = 14;
-  if (wnBuf) free(wnBuf);
-  wnBuf = buf;
-  if (!wnData) { modelState = "error"; wnWord = -1; Serial.println("[voice] WakeNet create failed"); return; }
+  if (wnData && wantCmd) {
+    mn = esp_mn_handle_from_name((char *)CMD_MODEL);
+    if (mn) mnData = mn->create(CMD_MODEL, 6000);  // listens up to 6 s for a command
+    if (mnData) esp_mn_commands_alloc(mn, mnData);
+  }
+  heap_caps_malloc_extmem_enable(1024);  // back to the hub's setting (see setup())
+  modelBuf = buf;
+  if (!wnData) { modelState = "error"; Serial.println("[voice] WakeNet create failed"); return; }
   wnWord = word;
+  mnOn = mnData != nullptr;
+  if (mnOn) applyCommands();
   applyThreshold();
-  modelState = "ready";
-  Serial.printf("[voice] %s ready, chunk %d, threshold %.3f, heap %u\n", name, wn->get_samp_chunksize(wnData),
-                wn->get_det_threshold(wnData, 1), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  modelState = wantCmd && !mnOn ? "error" : "ready";
+  Serial.printf("[voice] %s%s ready, heap %u\n", name, mnOn ? " + commands" : "", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
 // ---------- audio ----------
@@ -378,7 +456,9 @@ static void audioTask(void *) {
   uint32_t lightAcc = 0, lightN = 0, rateAt = millis(), refractory = 0;
   uint8_t quietMin = 100; uint32_t quietAt = millis();
   for (;;) {
+    if (releaseReq) { releaseModels(); releaseReq = false; }
     if (pendingBuf) { takeModel(); if (wnData) chunkSize = min(1024, wn->get_samp_chunksize(wnData)); cn = 0; }
+    if (cmdDirty) { cmdDirty = false; applyCommands(); }
     if (resetThreshold) { resetThreshold = false; applyThreshold(); }
     uint32_t got = 0;
     stage = 1;
@@ -389,12 +469,12 @@ static void audioTask(void *) {
       uint32_t ch = p->type2.channel, v = p->type2.data;
       chSeen[ch & 15]++;
       if (ch == (uint32_t)lightCh) {
-        // The pattern is mic, light, light: the first light reading comes straight after the microphone's
-        // and can carry some of it (the light sensor module has a high output impedance), so only the
-        // second one is used.
-        static bool second = false;
-        second = !second;
-        if (second) continue;
+        // The pattern is mic, then light four times. The light sensor module has a high output
+        // impedance, so a reading right after the microphone's is pulled towards it; each further reading
+        // gets closer to the true value, and only the last one is used.
+        static uint8_t nth = 0;
+        if (++nth < LIGHT_REPEAT) continue;
+        nth = 0;
         lightRateN++;
         lightAcc += v;
         if (++lightN >= 320) { lightVal = lightAcc / lightN; lightAcc = lightN = 0; }  // 20 ms average
@@ -429,15 +509,48 @@ static void audioTask(void *) {
       chunk[cn++] = s;
       if (cn >= chunkSize) {
         cn = 0;
-        bool listen = cfg.on || enrolling;
+        bool listen = (cfg.on || enrolling) && !listening;
         stage = 2;
         bool hit = listen && wn->detect(wnData, chunk) == WAKENET_DETECTED;
         stage = 3;
         if (hit && millis() > refractory) {
           refractory = millis() + 1500;
           stage = 4;
-          onWake();
+          VoiceEvent ev = onWake();
           stage = 5;
+          // After the wake word, MultiNet listens for a command. It reads from the ring buffer, starting
+          // right after the wake word, so nothing said while onWake() worked is missed.
+          if (mnData && cfg.cmd && !enrolling && (ev == VE_WAKE || ev == VE_OWNER)) {
+            mn->clean(mnData);
+            listenPos = ringPos;
+            listening = true;
+            post(VE_LISTEN);
+          }
+        }
+      }
+    }
+    if (listening) {
+      static int16_t *mnChunk = (int16_t *)ps_malloc(1024 * sizeof(int16_t));  // PSRAM: internal RAM is short
+      int n = min(1024, mn->get_samp_chunksize(mnData));
+      while (listening && ringPos - listenPos >= (uint32_t)n) {
+        if (ringPos - listenPos > (uint32_t)RING) listenPos = ringPos - RING / 2;  // fell behind: skip ahead
+        for (int k = 0; k < n; k++) mnChunk[k] = ring[(listenPos + k) % RING];
+        listenPos += n;
+        stage = 6;
+        esp_mn_state_t r = mn->detect(mnData, mnChunk);
+        stage = 7;
+        if (r == ESP_MN_STATE_DETECTED) {
+          esp_mn_results_t *res = mn->get_results(mnData);
+          lastCmd = res->num > 0 ? res->command_id[0] : -1;
+          lastCmdProb = res->num > 0 ? res->prob[0] : 0;
+          strlcpy(lastHeard, res->string, sizeof(lastHeard));
+          listening = false;
+          Serial.printf("[voice] command %d (%.2f) \"%s\"\n", lastCmd, lastCmdProb, res->string);
+          post(lastCmd >= 0 ? VE_COMMAND : VE_NOCMD);
+        } else if (r == ESP_MN_STATE_TIMEOUT) {
+          listening = false;
+          lastCmd = -1;
+          post(VE_NOCMD);
         }
       }
     }
@@ -481,113 +594,170 @@ static bool fetch(const char *url, uint8_t *dst, size_t want, size_t &doneTotal,
   return got == want;
 }
 
-// Packs the three files the way pack_model.py does: one model, three files.
-static uint8_t *packModel(const char *name, uint8_t *const files[3], const uint32_t sizes[3], size_t &len) {
-  const size_t header = 4 + (32 + 4) + 3 * (32 + 4 + 4);
-  len = header + sizes[0] + sizes[1] + sizes[2];
+// Model files on FFat use esp-sr's pack_model.py format: a count of models, then for each model its name,
+// its file count and (name, offset, length) for each file; the offsets count from the start of the pack.
+static const uint32_t PACK_NAME = 32;
+
+static void modelPath(int m, char *path) {
+  if (m == MODEL_CMD) strcpy(path, "/mn7en.bin"); else snprintf(path, 16, "/wn%d.bin", m);
+}
+
+static size_t packLen(const ModelDesc &d) {
+  size_t n = 4 + PACK_NAME + 4 + d.nf * (PACK_NAME + 8);
+  for (int i = 0; i < d.nf; i++) n += d.size[i];
+  return n;
+}
+
+// Downloads one model straight into a pack (no second copy: MultiNet alone is 2.75 MB).
+static uint8_t *downloadModel(int m, size_t &len) {
+  ModelDesc d = modelDesc(m);
+  len = packLen(d);
   uint8_t *b = (uint8_t *)ps_calloc(1, len);
   if (!b) return nullptr;
   uint8_t *p = b;
   auto u32 = [&](uint32_t v) { memcpy(p, &v, 4); p += 4; };
-  auto str = [&](const char *s) { strncpy((char *)p, s, 32); p += 32; };
+  auto str = [&](const char *s) { strncpy((char *)p, s, PACK_NAME); p += PACK_NAME; };
   u32(1);
-  str(name);
-  u32(3);
-  uint32_t at = header;
-  for (int i = 0; i < 3; i++) { str(MODEL_FILES[i]); u32(at); u32(sizes[i]); at += sizes[i]; }
-  for (int i = 0; i < 3; i++) { memcpy(p, files[i], sizes[i]); p += sizes[i]; }
-  return b;
-}
-
-static void modelPath(int word, char *path) { snprintf(path, 16, "/wn%d.bin", word); }
-
-static uint8_t *loadModelFile(int word) {
-  char path[16];
-  modelPath(word, path);
-  File f = FFat.open(path, "r");
-  if (!f) return nullptr;
-  size_t n = f.size();
-  const ModelHash &h = MODEL_HASH[word];
-  size_t want = 4 + 36 + 120 + h.size[0] + h.size[1] + h.size[2];
-  uint8_t *b = n == want ? (uint8_t *)ps_malloc(n) : nullptr;
-  if (b && (f.read(b, n) != n || strncmp((char *)b + 4, VOICE_WORDS[word].id, 32))) { free(b); b = nullptr; }
-  f.close();
-  if (!b) FFat.remove(path);
-  return b;
-}
-
-static uint8_t *downloadModel(int word) {
-  const ModelHash &h = MODEL_HASH[word];
-  uint8_t *files[3] = {};
-  size_t total = h.size[0] + h.size[1] + h.size[2], done = 0;
+  str(d.name);
+  u32(d.nf);
+  uint32_t at = 4 + PACK_NAME + 4 + d.nf * (PACK_NAME + 8);
+  uint8_t *data[4];
+  for (int i = 0; i < d.nf; i++) { str(d.files[i]); u32(at); u32(d.size[i]); data[i] = b + at; at += d.size[i]; }
+  size_t total = len, done = 0;
   bool ok = true;
   dlProgress = 0;
-  for (int i = 0; i < 3 && ok; i++) {
-    files[i] = (uint8_t *)ps_malloc(h.size[i]);
-    char url[200];
-    snprintf(url, sizeof(url), "%s%s/%s", MODEL_URL, VOICE_WORDS[word].id, MODEL_FILES[i]);
-    ok = files[i] && fetch(url, files[i], h.size[i], done, total) && sha256Is(files[i], h.size[i], h.sha[i]);
-    if (!ok) Serial.printf("[voice] download or check failed: %s\n", MODEL_FILES[i]);
+  for (int i = 0; i < d.nf && ok; i++) {
+    char url[220];
+    snprintf(url, sizeof(url), "%s%s/%s", MODEL_URL, m == MODEL_CMD ? d.dir : (String(d.dir) + "/" + d.name).c_str(), d.files[i]);
+    ok = fetch(url, data[i], d.size[i], done, total) && sha256Is(data[i], d.size[i], d.sha[i]);
+    if (!ok) Serial.printf("[voice] download or check failed: %s %s\n", d.name, d.files[i]);
   }
-  uint8_t *packed = nullptr;
-  size_t len = 0;
-  if (ok) packed = packModel(VOICE_WORDS[word].id, files, h.size, len);
-  for (auto f : files) free(f);
-  return packed;
+  if (!ok) { free(b); return nullptr; }
+  return b;
+}
+
+struct PackHead { uint32_t nf; char name[PACK_NAME]; char fname[4][PACK_NAME]; uint32_t off[4], len[4]; };
+
+static bool readHead(File &f, PackHead &h, const ModelDesc &d) {
+  uint32_t count;
+  if (f.size() != packLen(d) || f.read((uint8_t *)&count, 4) != 4 || count != 1) return false;
+  if (f.read((uint8_t *)h.name, PACK_NAME) != PACK_NAME || strncmp(h.name, d.name, PACK_NAME)) return false;
+  if (f.read((uint8_t *)&h.nf, 4) != 4 || h.nf != d.nf) return false;
+  for (uint32_t i = 0; i < h.nf; i++) {
+    if (f.read((uint8_t *)h.fname[i], PACK_NAME) != PACK_NAME || f.read((uint8_t *)&h.off[i], 4) != 4 || f.read((uint8_t *)&h.len[i], 4) != 4) return false;
+    if (h.len[i] != d.size[i] || h.off[i] + h.len[i] > f.size()) return false;
+  }
+  return true;
+}
+
+// Reads the saved models into one pack, so srmodel_load() sees all of them (WakeNet and MultiNet look
+// their model up by name in that one list). A file that does not read back right is deleted, and *bad says
+// which, so it is downloaded again.
+static uint8_t *loadModels(const int *ms, int n, int *bad) {
+  File f[2];
+  PackHead h[2];
+  size_t header = 4, data = 0;
+  *bad = -1;
+  for (int k = 0; k < n; k++) {
+    char path[16];
+    modelPath(ms[k], path);
+    f[k] = FFat.open(path, "r");
+    if (!f[k] || !readHead(f[k], h[k], modelDesc(ms[k]))) {
+      for (int j = 0; j <= k; j++) if (f[j]) f[j].close();
+      FFat.remove(path);
+      *bad = ms[k];
+      return nullptr;
+    }
+    header += PACK_NAME + 4 + h[k].nf * (PACK_NAME + 8);
+    for (uint32_t i = 0; i < h[k].nf; i++) data += h[k].len[i];
+  }
+  uint8_t *b = (uint8_t *)ps_malloc(header + data);
+  if (!b) { for (int k = 0; k < n; k++) f[k].close(); return nullptr; }
+  uint8_t *p = b;
+  auto u32 = [&](uint32_t v) { memcpy(p, &v, 4); p += 4; };
+  u32(n);
+  uint32_t at = header;
+  for (int k = 0; k < n; k++) {
+    memcpy(p, h[k].name, PACK_NAME); p += PACK_NAME;
+    u32(h[k].nf);
+    for (uint32_t i = 0; i < h[k].nf; i++) { memcpy(p, h[k].fname[i], PACK_NAME); p += PACK_NAME; u32(at); u32(h[k].len[i]); at += h[k].len[i]; }
+  }
+  bool ok = true;
+  at = header;
+  for (int k = 0; k < n; k++) {
+    for (uint32_t i = 0; i < h[k].nf && ok; i++) {
+      ok = f[k].seek(h[k].off[i]) && f[k].read(b + at, h[k].len[i]) == h[k].len[i];
+      at += h[k].len[i];
+    }
+    f[k].close();
+  }
+  if (!ok) { free(b); return nullptr; }
+  return b;
 }
 
 // Loading is split by where it may run. Internal RAM is short once Matter has started, so the download
 // task has its stack in PSRAM, and such a task must not touch flash. File reads and writes therefore run
-// in voiceTick() (the main loop): it reads a saved model, or starts the download and saves what comes back.
-static uint8_t *volatile dlBuf = nullptr;  // a finished download, for voiceTick to save and hand over
-static volatile int dlWord = -1;
+// in voiceTick() (the main loop): it reads the saved models, or starts a download and saves what comes back.
+static uint8_t *volatile dlBuf = nullptr;  // a finished download, for voiceTick to save
+static volatile size_t dlLen = 0;
+static volatile int dlModel = -1;
 static volatile bool dlFailed = false;
 
 static void downloadTask(void *arg) {
-  int word = (int)(intptr_t)arg;
+  int m = (int)(intptr_t)arg;
   while (WiFi.status() != WL_CONNECTED) delay(1000);
   uint8_t *b = nullptr;
-  for (int tries = 0; tries < 3 && !b; tries++) { b = downloadModel(word); if (!b) delay(5000); }
-  if (b) { dlWord = word; dlBuf = b; } else dlFailed = true;
+  size_t len = 0;
+  for (int tries = 0; tries < 3 && !b; tries++) { b = downloadModel(m, len); if (!b) delay(5000); }
+  if (b) { dlModel = m; dlLen = len; dlBuf = b; } else dlFailed = true;
   vTaskDeleteWithCaps(nullptr);
-}
-
-static void handOver(int word, uint8_t *b) {
-  pendingWord = word;
-  pendingBuf = b;  // the audio task takes it (takeModel) and sets modelState
 }
 
 // Called from voiceTick only.
 static void ensureModel() {
-  if (dlBuf) {  // a download finished: save it, then use it if it is still the chosen word
+  if (dlBuf) {  // a download finished: save it; the next call loads it
     uint8_t *b = dlBuf;
-    int word = dlWord;
-    dlBuf = nullptr;
-    const ModelHash &h = MODEL_HASH[word];
-    size_t len = 4 + 36 + 120 + h.size[0] + h.size[1] + h.size[2];
     char path[16];
-    modelPath(word, path);
+    modelPath(dlModel, path);
     File f = FFat.open(path, "w");
-    if (f) { f.write(b, len); f.close(); }
+    bool ok = f && f.write(b, dlLen) == dlLen;
+    if (f) f.close();
+    if (!ok) { FFat.remove(path); modelState = "error"; Serial.println("[voice] could not save the model (FFat full?)"); }
+    free(b);
+    dlBuf = nullptr;
     loaderBusy = false;
-    if (word == cfg.word && !pendingBuf) handOver(word, b); else free(b);
     return;
   }
   if (dlFailed) { dlFailed = false; loaderBusy = false; modelState = "error"; return; }
-  if (!fsReady || !bootDone || loaderBusy || pendingBuf || !(cfg.on || enrolling)) return;
-  if (wnWord == cfg.word && wnData) return;
-  if (!strcmp((const char *)modelState, "error") && wnWord != cfg.word && lastFailWord == cfg.word) return;
+  if (!fsReady || !bootDone || loaderBusy || pendingBuf || releaseReq || !(cfg.on || enrolling)) return;
   int word = cfg.word;
-  modelState = "loading";
-  uint8_t *b = loadModelFile(word);
-  if (b) { handOver(word, b); return; }
-  modelState = "downloading";
-  loaderBusy = true;
-  lastFailWord = word;
-  if (xTaskCreatePinnedToCoreWithCaps(downloadTask, "voice_dl", 8192, (void *)(intptr_t)word, 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
-    loaderBusy = false;
-    modelState = "error";
+  bool wantCmd = cfg.cmd && cfg.on;
+  if (wnData && wnWord == word && mnOn == wantCmd) return;
+  int key = word * 2 + wantCmd;
+  if (key == lastFailKey) return;
+  if (wnData || modelBuf) { releaseReq = true; return; }  // PSRAM has no room for two copies: free the old ones first
+  int ms[2] = {word, MODEL_CMD};
+  int n = wantCmd ? 2 : 1;
+  for (int k = 0; k < n; k++) {
+    char path[16];
+    modelPath(ms[k], path);
+    if (FFat.exists(path)) continue;
+    modelState = "downloading";
+    loaderBusy = true;
+    if (xTaskCreatePinnedToCoreWithCaps(downloadTask, "voice_dl", 8192, (void *)(intptr_t)ms[k], 1, nullptr, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+      loaderBusy = false;
+      modelState = "error";
+      lastFailKey = key;
+    }
+    return;
   }
+  modelState = "loading";
+  int bad;
+  uint8_t *b = loadModels(ms, n, &bad);
+  if (!b) { if (bad < 0) { modelState = "error"; lastFailKey = key; } return; }  // a bad file is downloaded again
+  pendingWord = word;
+  pendingCmd = wantCmd;
+  pendingBuf = b;  // the audio task takes it (takeModel) and sets modelState
 }
 
 // ---------- public ----------
@@ -601,6 +771,7 @@ void voiceBegin(int micPin, int lightPin) {
   cfg.match = vp.getBool("match", false);
   cfg.strict = min(vp.getUChar("strict", 1), (uint8_t)2);
   cfg.boost = vp.getUChar("boost", 1);
+  cfg.cmd = vp.getBool("cmd", false);
   if (cfg.boost != 1 && cfg.boost != 2 && cfg.boost != 4 && cfg.boost != 8) cfg.boost = 1;
 
   ring = (int16_t *)ps_calloc(RING, sizeof(int16_t));
@@ -611,7 +782,9 @@ void voiceBegin(int micPin, int lightPin) {
   fPitch = (float *)ps_malloc(sizeof(float) * NFRAMES);
   fftBuf = (float *)heap_caps_aligned_alloc(16, sizeof(float) * NFFT * 2, MALLOC_CAP_SPIRAM);
   hamming = (float *)ps_malloc(sizeof(float) * FRAME);
-  if (!ring || !emb || !anaBuf || !cep || !fEnergy || !fPitch || !fftBuf || !hamming) { Serial.println("[voice] no PSRAM"); return; }
+  cmdText = (char *)ps_calloc(CMD_MAX, CMD_LEN);
+  cmdPh = (char *)ps_calloc(CMD_MAX, CMD_LEN);
+  if (!ring || !emb || !anaBuf || !cep || !fEnergy || !fPitch || !fftBuf || !hamming || !cmdText) { Serial.println("[voice] no PSRAM"); return; }
   featuresInit();
 
   adc_unit_t u1, u2;
@@ -621,19 +794,20 @@ void voiceBegin(int micPin, int lightPin) {
   hc.max_store_buf_size = 6144;  // 48 ms; DMA memory has to be internal RAM
   hc.conv_frame_size = 1024;
   if (adc_continuous_new_handle(&hc, &adcH) != ESP_OK) { Serial.println("[voice] ADC handle failed"); return; }
-  adc_digi_pattern_config_t pat[3] = {};
+  adc_digi_pattern_config_t pat[1 + LIGHT_REPEAT] = {};
   pat[0].atten = ADC_ATTEN_DB_12; pat[0].channel = micCh; pat[0].unit = ADC_UNIT_1; pat[0].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH;
   pat[1] = pat[0]; pat[1].channel = lightCh;
-  pat[2] = pat[1];
+  for (int i = 2; i <= LIGHT_REPEAT; i++) pat[i] = pat[1];
   adc_continuous_config_t cc = {};
-  cc.pattern_num = 3;
+  cc.pattern_num = 1 + LIGHT_REPEAT;
   cc.adc_pattern = pat;
-  cc.sample_freq_hz = SR * 3;
+  cc.sample_freq_hz = SR * (1 + LIGHT_REPEAT);  // 80 kHz, under the S3's 83.3 kHz limit
   cc.conv_mode = ADC_CONV_SINGLE_UNIT_1;
   cc.format = ADC_DIGI_OUTPUT_FORMAT_TYPE2;
   if (adc_continuous_config(adcH, &cc) != ESP_OK || adc_continuous_start(adcH) != ESP_OK) { Serial.println("[voice] ADC start failed"); return; }
   adcOn = true;
-  xTaskCreatePinnedToCoreWithCaps(audioTask, "audio", 8192, nullptr, 3, nullptr, 1, MALLOC_CAP_SPIRAM);
+  // 16 KB: MultiNet's grapheme-to-phoneme step (when commands change) needs more than detection does.
+  xTaskCreatePinnedToCoreWithCaps(audioTask, "audio", 16384, nullptr, 3, nullptr, 1, MALLOC_CAP_SPIRAM);
   Serial.printf("[voice] mic on GPIO%d, light on GPIO%d, %s\n", micPin, lightPin, cfg.on ? "wake word on" : "wake word off");
 }
 
@@ -682,11 +856,39 @@ void voiceConfigure(const VoiceCfg &c) {
   cfg.word = min((int)cfg.word, VOICE_WORD_N - 1);
   xSemaphoreGive(lock);
   vp.putBool("on", cfg.on); vp.putUChar("word", cfg.word); vp.putUChar("sens", cfg.sens);
+  vp.putBool("cmd", cfg.cmd);
   vp.putBool("match", cfg.match); vp.putUChar("strict", cfg.strict); vp.putUChar("boost", cfg.boost);
   if (sens) resetThreshold = true;
   if (!cfg.on && !enrolling) modelState = wnData ? "ready" : "off";
   // voiceTick() loads the model for the new word within a second
 }
+
+void voiceSetCommands(const char *const *phrases, const char *const *phonemes, const int16_t *ids, int n) {
+  if (!cmdText || !cmdPh) return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool same = n == cmdN;
+  for (int i = 0; i < n && same; i++)
+    same = ids[i] == cmdIds[i] && !strncmp(phrases[i], cmdText + i * CMD_LEN, CMD_LEN - 1) && !strncmp(phonemes[i], cmdPh + i * CMD_LEN, CMD_LEN - 1);
+  if (!same) {
+    cmdN = min(n, CMD_MAX);
+    for (int i = 0; i < cmdN; i++) { strlcpy(cmdText + i * CMD_LEN, phrases[i], CMD_LEN); strlcpy(cmdPh + i * CMD_LEN, phonemes[i], CMD_LEN); cmdIds[i] = ids[i]; }
+  }
+  xSemaphoreGive(lock);
+  if (!same) cmdDirty = true;
+}
+
+int voiceCommand() { return lastCmd; }
+
+int voiceCommandList(char *out, size_t n) {  // the phrases, one per line
+  xSemaphoreTake(lock, portMAX_DELAY);
+  size_t k = 0;
+  out[0] = 0;
+  for (int i = 0; i < cmdN && k + 2 < n; i++) k += snprintf(out + k, n - k, "%s\n", cmdText + i * CMD_LEN);
+  int c = cmdN;
+  xSemaphoreGive(lock);
+  return c;
+}
+const char *voiceHeard() { return lastHeard; }
 
 void voiceEnroll(bool on, int spot) {
   enrolling = on;
@@ -720,6 +922,8 @@ void voiceStatus(VoiceStatus &s) {
   s.enrolling = enrolling;
   s.spot = curSpot;
   s.noise = noiseLevel;
+  s.commands = mnOn;
+  s.listening = listening;
   s.rawMean = rawMeanV; s.rawMin = rawMinV; s.rawMax = rawMaxV; s.lightRate = lightRateV;
 }
 

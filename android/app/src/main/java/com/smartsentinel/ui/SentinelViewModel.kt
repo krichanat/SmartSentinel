@@ -72,6 +72,8 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     /** Voice status polled while collected (live microphone level). */
     fun voiceLive() = repo.voiceLive()
     fun setHomeDevice(id: String, on: Boolean) = viewModelScope.launch { repo.setHomeDevice(id, on) }
+    /** The name the hub shows and listens for ("" = Google Home's name). */
+    fun setHomeAlias(id: String, name: String) = launchAct { repo.setHomeAlias(id, name) }
     fun connectHome() = viewModelScope.launch { repo.home.value.connect() }
     suspend fun snapshot(): Bitmap? = repo.snapshot()
 

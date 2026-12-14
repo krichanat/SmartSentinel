@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -127,12 +132,27 @@ class SentinelApi(
     suspend fun cameraControl(query: String): JsonObject =
         json.decodeFromString(call("/api/camera/control?$query", timeoutMs = 6000))
 
-    suspend fun pushGoogleHome(devices: List<HomeDevice>) {
-        val items = devices.take(8).joinToString(",", "[", "]") { d ->
-            val name = d.name.replace("\\", "").replace("\"", "'")
-            """{"name":"$name","kind":"${d.kind.name.lowercase()}","on":${d.on == true},"online":${d.online}}"""
+    /** The devices for the hub's screen and voice commands; [phonemes] by device id (see EspG2p). */
+    suspend fun pushGoogleHome(devices: List<HomeDevice>, phonemes: Map<String, String>) {
+        val items = buildJsonArray {
+            devices.take(8).forEach { d ->
+                addJsonObject {
+                    put("id", d.id); put("name", d.name); put("kind", d.kind.name.lowercase())
+                    put("on", d.on == true); put("online", d.online); put("ph", phonemes[d.id] ?: "")
+                }
+            }
         }
-        call("/api/ghome", """{"devices":$items}""")
+        call("/api/ghome", buildJsonObject { put("devices", items) }.toString())
+    }
+
+    /** The name the hub shows and listens for; "" goes back to the Google Home name. */
+    suspend fun setHomeAlias(id: String, name: String) {
+        call("/api/ghome", buildJsonObject { putJsonObject("alias") { put("id", id); put("name", name) } }.toString())
+    }
+
+    /** Reports a voice command the app ran. */
+    suspend fun commandDone(seq: Long, ok: Boolean) {
+        call("/api/ghome", buildJsonObject { put("done", seq); put("ok", ok) }.toString())
     }
 
     suspend fun snapshot(): Bitmap? = withContext(Dispatchers.IO) {

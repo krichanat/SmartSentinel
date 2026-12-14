@@ -50,6 +50,8 @@ class HubRepository(
     private val scope: CoroutineScope,
     /** The real Google Home connection (Google Home APIs); demo mode swaps in sample devices. */
     val googleHome: GoogleHomeBridge,
+    /** Phonemes of device names for the hub's voice commands. */
+    private val g2p: EspG2p,
 ) {
     val settings: StateFlow<Settings> = store.settings.stateIn(scope, SharingStarted.Eagerly, Settings())
 
@@ -77,7 +79,9 @@ class HubRepository(
     private var routeAt = 0L
     private var lastEventId = -1L
     private var lastBoot: Long? = null
-    private var lastPushed: Pair<List<HomeDevice>, Long>? = null
+    private var lastPushed: Pair<Pair<List<HomeDevice>, Map<String, String>>, Long>? = null
+    private var lastCmdSeq = -1L
+    private var lastCmdBoot: Long? = null
 
     init {
         scope.launch {
@@ -133,7 +137,8 @@ class HubRepository(
                 if (st.cloudHost.isNotEmpty() && st.cloudHost != s.cloudHost) store.setCloudHost(st.cloudHost)
                 failures = 0
                 syncEvents(st, s)
-                pushHome()
+                runVoiceCommand(st)
+                pushHome(st)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpException) {
@@ -145,7 +150,9 @@ class HubRepository(
             }
             // Through the Worker each poll is a request on the free plan's daily quota: poll less often.
             val fg = foregroundWatchers.value > 0
-            delay(if (route == Route.CLOUD) (if (fg) 3000 else 15_000) else (if (fg) 2000 else 5000))
+            // While the hub listens for a voice command, look often so a device command runs at once.
+            val voiceBusy = _state.value?.voice?.listening == true && route != Route.CLOUD
+            delay(if (voiceBusy) 300 else if (route == Route.CLOUD) (if (fg) 3000 else 15_000) else (if (fg) 2000 else 5000))
         }
     }
 
@@ -198,13 +205,42 @@ class HubRepository(
         if (!first && s.alerts) fresh.filter { it.active && it.type in ALERT_TYPES }.forEach { notifier.notify(it) }
     }
 
-    private suspend fun pushHome() {
+    // The hub shows these devices and listens for "turn on <name>": the name is the one given on the hub
+    // if there is one, else Google Home's; its phonemes come from EspG2p.
+    private suspend fun pushHome(st: HubState) {
         val devices = home.value.devices.value
+        val aliases = st.ghome.associate { it.id to it.alias }
+        val phonemes = devices.take(8).mapNotNull { d ->
+            val spoken = aliases[d.id]?.takeIf { it.isNotEmpty() } ?: d.name
+            g2p.phonemes(spoken)?.let { d.id to it }
+        }.toMap()
+        val payload = devices to phonemes
         val last = lastPushed
         val now = System.currentTimeMillis()
         if (devices.isEmpty() && last == null) return
-        if (last != null && last.first == devices && now - last.second < 60_000) return
-        runCatching { api().pushGoogleHome(devices) }.onSuccess { lastPushed = devices to now }
+        // The hub forgets the list when it restarts (or a name changed there): send again if it differs.
+        val hubHas = st.ghome.map { it.id } == devices.take(8).map { it.id } && st.ghome.all { it.voice == (it.id in phonemes) }
+        if (last != null && last.first == payload && hubHas && now - last.second < 60_000) return
+        runCatching { api().pushGoogleHome(devices, phonemes) }.onSuccess { lastPushed = payload to now }
+    }
+
+    // A voice command the hub heard ("turn on the fan"): switch the device through Google Home, then tell
+    // the hub how it went so its screen shows a tick or a cross.
+    private fun runVoiceCommand(st: HubState) {
+        val c = st.cmd ?: return
+        if (lastCmdBoot == st.boot && c.seq == lastCmdSeq) return
+        lastCmdBoot = st.boot
+        lastCmdSeq = c.seq
+        val api = api()
+        scope.launch {
+            val ok = runCatching { home.value.setOn(c.id, c.on) }.isSuccess
+            runCatching { api.commandDone(c.seq, ok) }
+        }
+    }
+
+    suspend fun setHomeAlias(id: String, name: String): String? {
+        if (settings.value.demo) return null
+        return act { it.setHomeAlias(id, name); it.state() }
     }
 
     // ---------- actions (return null on success, or an error message) ----------

@@ -32,6 +32,15 @@
 #include <WiFiClientSecure.h>
 #include <esp_timer.h>
 #include <ArduinoJson.h>
+
+// ArduinoJson takes its memory from PSRAM: with malloc() every small block would land in internal RAM,
+// which Wi-Fi, TLS and Matter need (a state reply alone is several KB).
+struct PsramJsonAllocator : ArduinoJson::Allocator {
+  void *allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+  void deallocate(void *p) override { heap_caps_free(p); }
+  void *reallocate(void *p, size_t n) override { return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+};
+static PsramJsonAllocator psJson;
 #include <esp_http_server.h>
 #include <esp_https_server.h>
 #include <esp_random.h>
@@ -127,12 +136,17 @@ static Event events[32];
 static uint32_t nextEventId = 1;
 
 struct GHomeDevice {
-  char name[24];
+  char id[96];
+  char name[48];   // as in Google Home (may be Thai, which the OLED font does not have)
+  char alias[24];  // the name given on the hub (Latin letters), shown and spoken instead
   char kind[12];
+  char ph[48];     // phonemes of the spoken name, worked out by the app (see voice.cpp, flite_g2p)
   bool on;
   bool online;
 };
-static GHomeDevice ghome[8];
+static const int GH_MAX = 8;
+static GHomeDevice *ghome = nullptr;  // [GH_MAX], PSRAM (internal RAM is short)
+static Preferences aliasPrefs;        // "alias": hub-only names, keyed by a hash of the device id
 static int ghomeCount = 0;
 static uint32_t ghomeAt = 0;
 
@@ -384,12 +398,79 @@ static int wakeLogN = 0;
 static int8_t fadeDir = 0;    // +1 fading in, -1 fading out (powers off at the end), 0 steady
 
 // Voice on the screen: the wake word animation, or voice match samples being collected.
-enum VoiceUi : uint8_t { VU_NONE, VU_HEARD, VU_ENROLL };
+enum VoiceUi : uint8_t { VU_NONE, VU_HEARD, VU_ENROLL, VU_LISTEN, VU_CMD };
 static uint8_t voiceUi = VU_NONE;
 static VoiceEvent voiceResult = VE_NONE, voiceFlash = VE_NONE;
 static uint32_t voiceUiAt = 0, voiceFlashAt = 0;
 static bool voiceWasOff = false;  // the screen was off or on the AOD when the wake word came
 static const uint16_t VOICE_RINGS_MS = 700, VOICE_RESULT_MS = 1100;
+// Voice commands: what the screen shows while one runs. Device commands go to the app (it switches the
+// device through Google Home and reports back); screen commands run here.
+enum CmdStatus : uint8_t { CS_PENDING, CS_DONE, CS_FAILED };
+static char cmdLine1[24] = "", cmdLine2[24] = "";
+static uint8_t cmdStatus = CS_DONE;
+static uint32_t cmdDoneAt = 0;
+static bool listenPending = false;  // MultiNet is listening; its screen comes after the wake animation
+static uint32_t cmdSeq = 0, cmdAt = 0;
+static char cmdDevId[96] = "";
+static bool cmdDevOn = false, cmdWaiting = false;  // a device command the app has not reported on yet
+static const uint32_t CMD_TIMEOUT_MS = 10000;
+enum : int16_t { CMD_SCREEN_ON = 1, CMD_SCREEN_OFF = 2, CMD_NEXT_PAGE = 3, CMD_DEVICE = 100 };  // device i: 100 + 2i on, +1 off
+
+static bool latinName(const char *s) {
+  if (!*s) return false;
+  for (; *s; s++) if (*s < 32 || *s > 126) return false;
+  return true;
+}
+
+static void aliasKey(const char *id, char *key) {
+  uint32_t h = 2166136261u;  // FNV-1a: NVS keys are at most 15 characters
+  for (; *id; id++) h = (h ^ (uint8_t)*id) * 16777619u;
+  snprintf(key, 12, "a%08lx", (unsigned long)h);
+}
+
+// The name the hub shows for device i: its hub name, else its Google Home name if the font can show it,
+// else its kind and number ("Light 2").
+static const char *ghLabel(int i, char *buf, size_t n) {
+  const GHomeDevice &d = ghome[i];
+  if (d.alias[0]) return d.alias;
+  if (latinName(d.name)) return d.name;
+  char k[12];
+  strlcpy(k, d.kind[0] ? d.kind : "device", sizeof(k));
+  k[0] = toupper(k[0]);
+  snprintf(buf, n, "%s %d", k, i + 1);
+  return buf;
+}
+
+// The commands MultiNet listens for. Phonemes use esp-sr's alphabet (see voice.cpp): "turn on" is TkN nN.
+static void buildCommands() {
+  static char *text = nullptr, *ph = nullptr;
+  static const int N = 3 + GH_MAX * 4, L = 48;
+  if (!text) { text = (char *)ps_calloc(N, L); ph = (char *)ps_calloc(N, L); }
+  if (!text || !ph) return;
+  const char *tp[N], *pp[N];
+  int16_t ids[N];
+  int n = 0;
+  auto add = [&](int16_t id, const char *t1, const char *t2, const char *p1, const char *p2) {
+    snprintf(text + n * L, L, "%s%s%s", t1, t2[0] ? " " : "", t2);
+    snprintf(ph + n * L, L, "%s%s%s", p1, p2[0] ? " " : "", p2);
+    for (char *c = text + n * L; *c; c++) *c = tolower(*c);
+    tp[n] = text + n * L; pp[n] = ph + n * L; ids[n] = id; n++;
+  };
+  add(CMD_SCREEN_ON, "turn on the screen", "", "TkN nN jc SKRmN", "");
+  add(CMD_SCREEN_OFF, "turn off the screen", "", "TkN eF jc SKRmN", "");
+  add(CMD_NEXT_PAGE, "next page", "", "NfKST Pdq", "");
+  for (int i = 0; i < ghomeCount; i++) {
+    const GHomeDevice &d = ghome[i];
+    if (!d.ph[0]) continue;  // no spoken name (the app could not find its words)
+    const char *spoken = d.alias[0] ? d.alias : d.name;
+    add(CMD_DEVICE + i * 2, "turn on", spoken, "TkN nN", d.ph);
+    add(CMD_DEVICE + i * 2 + 1, "turn off", spoken, "TkN eF", d.ph);
+    add(CMD_DEVICE + i * 2, "switch on", spoken, "SWgp nN", d.ph);
+    add(CMD_DEVICE + i * 2 + 1, "switch off", spoken, "SWgp eF", d.ph);
+  }
+  voiceSetCommands(tp, pp, ids, n);
+}
 
 // The light sensor shares ADC1 with the microphone stream; -1 = no reading yet.
 static int lightRead() {
@@ -1584,6 +1665,69 @@ static void drawVoiceHeard() {
   drawCentered(ok ? "Voice matched" : "Not your voice", 62);
 }
 
+// Listening for a command after the wake word: the microphone with a ring that follows the voice.
+static void drawVoiceListen() {
+  const int cx = 64, cy = 28;
+  drawMic(cx, cy);
+  oled.drawCircle(cx, cy, 10 + voiceLevel() * 10 / 100);
+  oled.setFont(u8g2_font_6x12_tr);
+  drawCentered("Listening", 62);
+}
+
+// A voice command: a dot circles while the app switches the device, then a tick (done) or a cross grows
+// in its place, the same as the voice match result.
+static void drawVoiceCommand() {
+  const int cx = 64, cy = 22;
+  uint32_t now = millis();
+  if (cmdStatus == CS_PENDING) {
+    oled.drawCircle(cx, cy, 10);
+    float a = (now - voiceUiAt) % 1000 / 1000.0f * 2 * PI;
+    oled.drawDisc(cx + lroundf(10 * sinf(a)), cy - lroundf(10 * cosf(a)), 2);
+  } else {
+    float g = easeStandard(ramp(now - cmdDoneAt, 0, 250.0f));
+    int r = max(1L, lroundf(12 * g));
+    if (cmdStatus == CS_DONE) {
+      oled.drawDisc(cx, cy, r);
+      if (g > 0.6f) {
+        oled.setDrawColor(0);
+        drawThick(cx - 6, cy, cx - 2, cy + 4);
+        drawThick(cx - 2, cy + 4, cx + 6, cy - 4);
+        oled.setDrawColor(1);
+      }
+    } else {
+      oled.drawCircle(cx, cy, r);
+      if (g > 0.6f) { drawThick(cx - 5, cy - 5, cx + 5, cy + 5); drawThick(cx + 5, cy - 5, cx - 5, cy + 5); }
+    }
+  }
+  oled.setFont(u8g2_font_6x12_tr);
+  drawCentered(cmdLine1, 50);
+  drawCentered(cmdLine2, 62);
+}
+
+// Carries out a recognised command (loop task, under the guard).
+static void runCommand(int id) {
+  uint32_t now = millis();
+  cmdLine2[0] = 0;
+  cmdStatus = CS_DONE;
+  cmdDoneAt = now;
+  if (id == CMD_SCREEN_ON) { strlcpy(cmdLine1, "Screen on", sizeof(cmdLine1)); wakeScreen(); }
+  else if (id == CMD_SCREEN_OFF) { strlcpy(cmdLine1, "Screen off", sizeof(cmdLine1)); }
+  else if (id == CMD_NEXT_PAGE) { strlcpy(cmdLine1, "Next page", sizeof(cmdLine1)); }
+  else if (id >= CMD_DEVICE && (id - CMD_DEVICE) / 2 < ghomeCount) {
+    int i = (id - CMD_DEVICE) / 2;
+    bool on = (id - CMD_DEVICE) % 2 == 0;
+    char lb[24];
+    strlcpy(cmdLine1, on ? "Turning on" : "Turning off", sizeof(cmdLine1));
+    snprintf(cmdLine2, sizeof(cmdLine2), "%.21s", ghLabel(i, lb, sizeof(lb)));
+    strlcpy(cmdDevId, ghome[i].id, sizeof(cmdDevId));
+    cmdDevOn = on;
+    cmdSeq++;
+    cmdAt = now;
+    cmdWaiting = true;  // the app picks it up from /api/state and reports with {done}
+    cmdStatus = CS_PENDING;
+  } else { strlcpy(cmdLine1, "Didn't catch that", sizeof(cmdLine1)); cmdStatus = CS_FAILED; }
+}
+
 // Voice match samples: how many so far, the phrase to say, and the microphone level live.
 static void drawVoiceEnroll() {
   drawHeader("Voice Match");
@@ -1630,7 +1774,10 @@ static void drawOled() {
   if (uiMode != UI_PAGES && !pairingActive() && staConfigured) { drawMenu(); return; }
   oled.clearBuffer();
   if (voiceUi != VU_NONE && !pairingActive() && staConfigured) {
-    if (voiceUi == VU_ENROLL) drawVoiceEnroll(); else drawVoiceHeard();
+    if (voiceUi == VU_ENROLL) drawVoiceEnroll();
+    else if (voiceUi == VU_LISTEN) drawVoiceListen();
+    else if (voiceUi == VU_CMD) drawVoiceCommand();
+    else drawVoiceHeard();
     memcpy(lastFrame, oled.getBufferPtr(), sizeof(lastFrame));
     oledShow();
     return;
@@ -1693,8 +1840,9 @@ static void drawOled() {
         drawHeader("Google Home");
         oled.setFont(u8g2_font_6x12_tf);
         for (int i = 0; i < ghomeCount && i < 4; i++) {
-          snprintf(s, sizeof(s), "%.17s", ghome[i].name);
-          oled.drawUTF8(0, 26 + i * 12, s);
+          char lb[24];
+          snprintf(s, sizeof(s), "%.17s", ghLabel(i, lb, sizeof(lb)));
+          oled.drawStr(0, 26 + i * 12, s);
           if (!ghome[i].online) oled.drawStr(112, 26 + i * 12, "--");
           else drawSwitch(112, 18 + i * 12, ghome[i].on);
         }
@@ -1777,15 +1925,19 @@ static bool fromLan(httpd_req_t *req) {
 }
 
 static esp_err_t sendJson(httpd_req_t *req, JsonDocument &doc, const char *status = "200 OK") {
-  String out;
-  serializeJson(doc, out);
+  size_t n = measureJson(doc);
+  char *out = (char *)heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // PSRAM, see psJson
+  if (!out) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, nullptr); return ESP_FAIL; }
+  serializeJson(doc, out, n + 1);
   httpd_resp_set_status(req, status);
   httpd_resp_set_type(req, "application/json");
-  return httpd_resp_send(req, out.c_str(), out.length());
+  esp_err_t r = httpd_resp_send(req, out, n);
+  free(out);
+  return r;
 }
 
 static esp_err_t sendError(httpd_req_t *req, const char *status, const char *msg) {
-  JsonDocument d;
+  JsonDocument d(&psJson);
   d["error"] = msg;
   return sendJson(req, d, status);
 }
@@ -1832,7 +1984,7 @@ static void fillState(JsonDocument &d) {
   }
   JsonObject cam = d["camera"].to<JsonObject>();
   cam["online"] = camOnline;
-  JsonDocument ci;
+  JsonDocument ci(&psJson);
   if (!deserializeJson(ci, camInfo)) { cam["res"] = ci["res"]; cam["sensor"] = ci["sensor"]; cam["light"] = ci["light"]; cam["vflip"] = ci["vflip"]; cam["hmirror"] = ci["hmirror"]; cam["quality"] = ci["quality"]; }
   JsonArray al = d["alerts"].to<JsonArray>();
   if (activeAlerts & A_TEMP_HIGH) al.add("temp_high");
@@ -1844,6 +1996,15 @@ static void fillState(JsonDocument &d) {
   JsonObject t = d["thresholds"].to<JsonObject>();
   t["enabled"] = thr.enabled; t["tempHigh"] = thr.tempHigh; t["tempLow"] = thr.tempLow; t["humHigh"] = thr.humHigh; t["humLow"] = thr.humLow; t["light"] = thr.light;
   fillVoice(d["voice"].to<JsonObject>());
+  JsonArray gh = d["ghome"].to<JsonArray>();
+  for (int i = 0; i < ghomeCount; i++) {
+    JsonObject o = gh.add<JsonObject>();
+    o["id"] = ghome[i].id; o["alias"] = ghome[i].alias; o["voice"] = ghome[i].ph[0] != 0;
+  }
+  if (cmdWaiting) {  // a voice command for the app to run
+    JsonObject c = d["cmd"].to<JsonObject>();
+    c["seq"] = cmdSeq; c["id"] = cmdDevId; c["on"] = cmdDevOn;
+  }
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain; disp["pixelShift"] = pixelShift;
@@ -1883,7 +2044,7 @@ static void fillState(JsonDocument &d) {
 }
 
 static esp_err_t infoHandler(httpd_req_t *req) {
-  JsonDocument d;
+  JsonDocument d(&psJson);
   d["name"] = "Smart Sentinel";
   d["fw"] = FW_VERSION;
   d["mac"] = WiFi.macAddress();
@@ -1904,7 +2065,7 @@ static esp_err_t infoHandler(httpd_req_t *req) {
 
 static esp_err_t pairHandler(httpd_req_t *req) {
   if (!fromLan(req)) return sendError(req, "403 Forbidden", "pair_at_home");
-  JsonDocument in;
+  JsonDocument in(&psJson);
   if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
   Guard g;
   if (!pairingActive()) return sendError(req, "403 Forbidden", "not_pairing");
@@ -1917,7 +2078,7 @@ static esp_err_t pairHandler(httpd_req_t *req) {
   tokens[0] = newToken();
   saveTokens();
   pairCode[0] = 0;
-  JsonDocument d;
+  JsonDocument d(&psJson);
   d["token"] = tokens[0];
   d["mac"] = WiFi.macAddress();
   d["tls"] = SENTINEL_TLS_SHA256;
@@ -1930,6 +2091,17 @@ static void fillVoice(JsonObject v) {
   VoiceCfg c = voiceConfig();
   VoiceStatus st;
   voiceStatus(st);
+  v["cmd"] = c.cmd; v["commands"] = st.commands; v["listening"] = st.listening;
+  {
+    char *list = (char *)ps_malloc(2048);
+    if (list) {
+      voiceCommandList(list, 2048);
+      JsonArray ph = v["phrases"].to<JsonArray>();
+      char *save = nullptr;  // strtok_r: several HTTP tasks can be here at once
+      for (char *line = strtok_r(list, "\n", &save); line; line = strtok_r(nullptr, "\n", &save)) ph.add(line);
+      free(list);
+    }
+  }
   v["on"] = c.on; v["word"] = c.word; v["sens"] = c.sens; v["match"] = c.match; v["strict"] = c.strict; v["boost"] = c.boost;
   JsonArray w = v["words"].to<JsonArray>();
   for (int i = 0; i < VOICE_WORD_N; i++) w.add(VOICE_WORDS[i].label);
@@ -1953,13 +2125,14 @@ static void fillVoice(JsonObject v) {
 static esp_err_t voiceHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
   if (req->method == HTTP_POST) {
-    JsonDocument in;
+    JsonDocument in(&psJson);
     if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
     VoiceCfg c = voiceConfig();
     if (!in["on"].isNull()) c.on = in["on"].as<bool>();
     if (!in["word"].isNull()) c.word = constrain(in["word"].as<int>(), 0, VOICE_WORD_N - 1);
     if (!in["sens"].isNull()) c.sens = constrain(in["sens"].as<int>(), 0, 2);
     if (!in["match"].isNull()) c.match = in["match"].as<bool>();
+    if (!in["cmd"].isNull()) c.cmd = in["cmd"].as<bool>();
     if (!in["strict"].isNull()) c.strict = constrain(in["strict"].as<int>(), 0, 2);
     if (!in["boost"].isNull()) { int b = in["boost"].as<int>(); if (b == 1 || b == 2 || b == 4 || b == 8) c.boost = b; }
     voiceConfigure(c);
@@ -1967,7 +2140,7 @@ static esp_err_t voiceHandler(httpd_req_t *req) {
     if (!in["enroll"].isNull()) voiceEnroll(in["enroll"].as<bool>(), in["spot"] | 0);
     else if (!in["spot"].isNull() && voiceEnrolling()) voiceEnroll(true, in["spot"].as<int>());
   }
-  JsonDocument d;
+  JsonDocument d(&psJson);
   fillVoice(d.to<JsonObject>());
   return sendJson(req, d);
 }
@@ -1995,14 +2168,14 @@ static esp_err_t voiceRecHandler(httpd_req_t *req) {
 
 static esp_err_t stateHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
-  JsonDocument d;
+  JsonDocument d(&psJson);
   fillState(d);
   return sendJson(req, d);
 }
 
 static esp_err_t outputHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
-  JsonDocument in;
+  JsonDocument in(&psJson);
   if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
   const char *id = in["id"] | "";
   if (!strcmp(id, "cam_light")) {
@@ -2023,14 +2196,14 @@ static esp_err_t outputHandler(httpd_req_t *req) {
     applyOutput(*o);
     saveOutputs();
   }
-  JsonDocument d;
+  JsonDocument d(&psJson);
   fillState(d);
   return sendJson(req, d);
 }
 
 static esp_err_t thresholdsHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
-  JsonDocument in;
+  JsonDocument in(&psJson);
   if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
   {
     Guard g;
@@ -2042,7 +2215,7 @@ static esp_err_t thresholdsHandler(httpd_req_t *req) {
     thr.humLow = constrain(in["humLow"] | thr.humLow, 0.0f, 100.0f);
     saveThresholds();
   }
-  JsonDocument d;
+  JsonDocument d(&psJson);
   fillState(d);
   return sendJson(req, d);
 }
@@ -2052,7 +2225,7 @@ static esp_err_t eventsHandler(httpd_req_t *req) {
   char q[32], v[12];
   uint32_t since = 0;
   if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "since", v, sizeof(v)) == ESP_OK) since = strtoul(v, nullptr, 10);
-  JsonDocument d;
+  JsonDocument d(&psJson);
   JsonArray a = d["events"].to<JsonArray>();
   Guard g;
   uint32_t first = nextEventId > 32 ? nextEventId - 32 : 1;
@@ -2069,20 +2242,55 @@ static esp_err_t eventsHandler(httpd_req_t *req) {
 // The phone forwards what it reads from Google Home; the hub only shows it on the OLED.
 static esp_err_t ghomeHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
-  JsonDocument in;
+  JsonDocument in(&psJson);
   if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
+  if (!ghome) return sendError(req, "503 Service Unavailable", "no_memory");
   Guard g;
-  ghomeCount = 0;
-  for (JsonObject o : in["devices"].as<JsonArray>()) {
-    if (ghomeCount >= 8) break;
-    GHomeDevice &x = ghome[ghomeCount++];
-    strlcpy(x.name, o["name"] | "?", sizeof(x.name));
-    strlcpy(x.kind, o["kind"] | "", sizeof(x.kind));
-    x.on = o["on"] | false;
-    x.online = o["online"] | true;
+  if (in["devices"].is<JsonArray>()) {
+    ghomeCount = 0;
+    for (JsonObject o : in["devices"].as<JsonArray>()) {
+      if (ghomeCount >= GH_MAX) break;
+      GHomeDevice &x = ghome[ghomeCount++];
+      strlcpy(x.id, o["id"] | "", sizeof(x.id));
+      strlcpy(x.name, o["name"] | "?", sizeof(x.name));
+      strlcpy(x.kind, o["kind"] | "", sizeof(x.kind));
+      strlcpy(x.ph, o["ph"] | "", sizeof(x.ph));
+      x.on = o["on"] | false;
+      x.online = o["online"] | true;
+      char key[12];
+      aliasKey(x.id, key);
+      x.alias[0] = 0;
+      if (x.id[0] && aliasPrefs.isKey(key)) aliasPrefs.getString(key, x.alias, sizeof(x.alias));
+    }
+    ghomeAt = millis();
+    buildCommands();
   }
-  ghomeAt = millis();
-  JsonDocument d;
+  // {alias: {id, name}}: the name the hub shows and listens for; an empty name goes back to Google Home's.
+  if (in["alias"].is<JsonObject>()) {
+    const char *id = in["alias"]["id"] | "";
+    char name[24] = "";
+    int k = 0;
+    for (const char *c = in["alias"]["name"] | ""; *c && k < (int)sizeof(name) - 1; c++)
+      if (*c >= 32 && *c <= 126) name[k++] = *c;  // Latin letters only: the OLED font and MultiNet need them
+    name[k] = 0;
+    while (k && name[k - 1] == ' ') name[--k] = 0;
+    char key[12];
+    aliasKey(id, key);
+    if (name[0]) aliasPrefs.putString(key, name); else aliasPrefs.remove(key);
+    for (int i = 0; i < ghomeCount; i++) if (!strcmp(ghome[i].id, id)) { strlcpy(ghome[i].alias, name, sizeof(ghome[i].alias)); ghome[i].ph[0] = 0; }
+    buildCommands();  // the app sends the new name's phonemes with its next device list
+  }
+  // {done: seq, ok}: the app ran a voice command on a Google Home device.
+  if (!in["done"].isNull() && cmdWaiting && in["done"].as<uint32_t>() == cmdSeq) {
+    cmdWaiting = false;
+    bool ok = in["ok"] | false;
+    cmdStatus = ok ? CS_DONE : CS_FAILED;
+    if (!ok) strlcpy(cmdLine1, "Couldn't switch", sizeof(cmdLine1));
+    cmdDoneAt = millis();
+    uiDirty = true;
+    for (int i = 0; i < ghomeCount; i++) if (ok && !strcmp(ghome[i].id, cmdDevId)) ghome[i].on = cmdDevOn;
+  }
+  JsonDocument d(&psJson);
   d["ok"] = true;
   return sendJson(req, d);
 }
@@ -2270,7 +2478,7 @@ static esp_err_t setupPageHandler(httpd_req_t *req) {
 static esp_err_t setupScanHandler(httpd_req_t *req) {
   if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
   int n = WiFi.scanNetworks();
-  JsonDocument d;
+  JsonDocument d(&psJson);
   JsonArray a = d.to<JsonArray>();
   for (int i = 0; i < n; i++) if (WiFi.SSID(i).length() && !WiFi.SSID(i).startsWith("SmartSentinel-")) a.add(WiFi.SSID(i));
   WiFi.scanDelete();
@@ -2319,7 +2527,7 @@ static esp_err_t setupPostHandler(httpd_req_t *req) {
 //   pixelShift (burn-in guard), matterCode: true (QR on the screen), matterReset: true (leave Google Home)
 static esp_err_t displayHandler(httpd_req_t *req) {
   if (!authorized(req)) return ESP_OK;
-  JsonDocument in;
+  JsonDocument in(&psJson);
   if (!readBody(req, in)) return sendError(req, "400 Bad Request", "bad_json");
   if (!in["pageSeconds"].isNull()) {
     Guard g;
@@ -2387,7 +2595,7 @@ static esp_err_t displayHandler(httpd_req_t *req) {
     { Guard g; ok = calAdd(constrain(in["calAdd"].as<int>(), 1, 255)); previewBright = -1; }
     if (!ok) return sendError(req, "409 Conflict", "cal_full");
   }
-  JsonDocument d;
+  JsonDocument d(&psJson);
   fillState(d);
   return sendJson(req, d);
 }
@@ -2499,7 +2707,7 @@ static void startHttp() {
 static void serialCommand(String line) {
   line.trim();
   if (line == "status") {
-    JsonDocument d;
+    JsonDocument d(&psJson);
     fillState(d);
     d["oled"] = oledOk;
     d["heap"] = ESP.getFreeHeap();
@@ -2611,7 +2819,7 @@ static void weatherTask(void *) {
       HTTPClient http;
       http.setTimeout(6000);
       if (http.begin("http://ip-api.com/json/?fields=status,city,lat,lon") && http.GET() == 200) {
-        JsonDocument j;
+        JsonDocument j(&psJson);
         if (!deserializeJson(j, http.getString()) && j["status"] == "success") {
           lat = j["lat"]; lon = j["lon"];
           strlcpy(place, j["city"] | "", sizeof(place));
@@ -2632,7 +2840,7 @@ static void weatherTask(void *) {
              lat, lon, WX_HOURS);
     int code = http.begin(tls, url) ? http.GET() : -1;
     if (code == 200) {
-      JsonDocument j;
+      JsonDocument j(&psJson);
       if (!deserializeJson(j, http.getString())) {
         Guard g;
         wxTemp = j["current"]["temperature_2m"] | NAN;
@@ -2668,7 +2876,7 @@ static void weatherTask(void *) {
     aq.setTimeout(8000);
     code = aq.begin(tls, url) ? aq.GET() : -1;
     if (code == 200) {
-      JsonDocument j;
+      JsonDocument j(&psJson);
       if (!deserializeJson(j, aq.getString()) && !j["current"]["pm2_5"].isNull()) {
         Guard g;
         aqPm25 = j["current"]["pm2_5"] | NAN;
@@ -2980,7 +3188,7 @@ struct PsBuf : public Stream {  // HTTPClient::writeToStream wants a Stream; onl
 
 static String relayHttp(JsonVariantConst id, JsonVariantConst h) {
   const char *m = h["m"] | "GET", *p = h["p"] | "", *a = h["a"] | "", *b = h["b"] | "";
-  JsonDocument out;
+  JsonDocument out(&psJson);
   out["id"] = id;
   JsonObject r = out["http"].to<JsonObject>();
   auto fail = [&](int status, const char *err) {
@@ -3065,13 +3273,13 @@ static void cloudTask(void *) {
           if (op == WS_TRANSPORT_OPCODES_CLOSE) break;
           if (op == WS_TRANSPORT_OPCODES_TEXT && strncmp(buf, "pong", n)) {
             buf[n] = 0;
-            JsonDocument in;
+            JsonDocument in(&psJson);
             if (!deserializeJson(in, buf) && in["id"].is<int>() && in["http"].is<JsonObjectConst>()) {
               String s = relayHttp(in["id"], in["http"]);
               if (!cloudSend(ws, s)) break;
             } else if (in["id"].is<int>()) {
               const char *err = cloudRun(in["cmd"]);
-              JsonDocument out;
+              JsonDocument out(&psJson);
               out["id"] = in["id"];
               if (err) out["error"] = err;
               cloudFillState(out);
@@ -3086,7 +3294,7 @@ static void cloudTask(void *) {
         if (now - heardAt > 75000) { Serial.println("[cloud] no answer, reconnecting"); break; }
         if (now - stateAt >= 5000) {  // send the state when it changed, at most every 5 s
           stateAt = now;
-          JsonDocument d;
+          JsonDocument d(&psJson);
           cloudFillState(d);
           String s;
           serializeJson(d, s);
@@ -3143,6 +3351,10 @@ static void camWatchTask(void *) {
 }
 
 void setup() {
+  // Blocks of 1 KB and up come from PSRAM (the core's default is 4 KB): internal RAM is what Wi-Fi, TLS
+  // handshakes and Matter run out of first, and the voice code took a large part of it. Drivers that
+  // need internal or DMA memory ask for it explicitly, so they are not affected.
+  heap_caps_malloc_extmem_enable(1024);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
   stateLock = xSemaphoreCreateRecursiveMutex();
@@ -3151,6 +3363,8 @@ void setup() {
   Serial.printf("\n[sentinel-hub] fw %s\n", FW_VERSION);
 
   prefs.begin("sentinel");
+  ghome = (GHomeDevice *)ps_calloc(GH_MAX, sizeof(GHomeDevice));
+  aliasPrefs.begin("alias");
   voiceBegin(PIN_MIC, PIN_LIGHT);  // ADC1 stream: before anything reads the light sensor
   strlcpy(staSsid, prefs.getString("ssid", "").c_str(), sizeof(staSsid));
   strlcpy(staPass, prefs.getString("pass", "").c_str(), sizeof(staPass));
@@ -3364,7 +3578,20 @@ void loop() {
     voiceTick();
     VoiceEvent ev = voicePoll();
     if (ev == VE_SAMPLE || ev == VE_RETRY) { voiceFlash = ev; voiceFlashAt = now; uiDirty = true; }
-    else if (ev != VE_NONE && voiceUi != VU_ENROLL && ready) {
+    else if (ev == VE_LISTEN) listenPending = true;
+    else if ((ev == VE_COMMAND || ev == VE_NOCMD) && voiceUi != VU_ENROLL) {
+      listenPending = false;
+      int id = ev == VE_COMMAND ? voiceCommand() : -1;
+      runCommand(id);
+      voiceUi = VU_CMD;
+      voiceUiAt = now;
+      wakeSrc = "voice";
+      if (aodActive && !screenOn) aodActive = false;
+      wakeScreen();
+      if (id == CMD_NEXT_PAGE) nextPage();
+    }
+    else if ((ev == VE_WAKE || ev == VE_OWNER || ev == VE_STRANGER) && voiceUi != VU_ENROLL && ready) {
+      listenPending = false;
       voiceWasOff = screenAsleep() || aodActive;
       voiceUi = VU_HEARD;
       voiceResult = ev;
@@ -3374,9 +3601,23 @@ void loop() {
       wakeScreen();
     }
     if (voiceUi == VU_HEARD && now - voiceUiAt > (voiceResult == VE_WAKE ? VOICE_RINGS_MS : VOICE_RINGS_MS + VOICE_RESULT_MS)) {
-      voiceUi = VU_NONE;
+      voiceUi = listenPending ? VU_LISTEN : VU_NONE;
+      voiceUiAt = now;
       uiDirty = true;
       if (voiceResult == VE_STRANGER && voiceWasOff) sleepScreen();
+    }
+    if (voiceUi == VU_LISTEN && !listenPending) { voiceUi = VU_NONE; uiDirty = true; }
+    if (voiceUi == VU_LISTEN || voiceUi == VU_CMD) screenWakeAt = now;
+    if (cmdWaiting && now - cmdAt > CMD_TIMEOUT_MS) {  // the app never picked it up
+      cmdWaiting = false;
+      cmdStatus = CS_FAILED;
+      strlcpy(cmdLine1, "Phone didn't answer", sizeof(cmdLine1));
+      cmdDoneAt = now;
+    }
+    if (voiceUi == VU_CMD && cmdStatus != CS_PENDING && now - cmdDoneAt > VOICE_RESULT_MS + 300) {
+      voiceUi = VU_NONE;
+      uiDirty = true;
+      if (!strcmp(cmdLine1, "Screen off")) sleepScreen();
     }
   }
 

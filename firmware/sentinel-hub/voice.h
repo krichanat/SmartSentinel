@@ -20,6 +20,9 @@ enum VoiceEvent : uint8_t {
   VE_STRANGER,  // wake word heard, someone else's voice
   VE_SAMPLE,    // enrolling: a sample was kept
   VE_RETRY,     // enrolling: heard the word but the recording was too short or quiet
+  VE_LISTEN,    // after the wake word: listening for a command
+  VE_COMMAND,   // a command was recognised: voiceCommand() says which
+  VE_NOCMD,     // listened, but no command was recognised
 };
 
 struct VoiceCfg {
@@ -29,6 +32,7 @@ struct VoiceCfg {
   bool match = false;    // voice match
   uint8_t strict = 1;    // 0 relaxed, 1 normal, 2 strict
   uint8_t boost = 1;     // digital gain: 1, 2, 4 or 8
+  bool cmd = false;      // voice commands after the wake word (MultiNet7, English)
 };
 
 struct VoiceStatus {
@@ -46,6 +50,8 @@ struct VoiceStatus {
   int noise;             // room level, 0..100 (same scale as voiceLevel)
   int rawMean, rawMin, rawMax;  // microphone ADC readings (0..4095) over the last 100 ms, for checking the wiring
   int lightRate;         // light sensor readings per second (should match the mic's)
+  bool commands;         // the command model is loaded
+  bool listening;        // listening for a command right now
 };
 
 void voiceBegin(int micPin, int lightPin);  // before any analogRead of the light pin
@@ -61,6 +67,13 @@ VoiceEvent voicePoll();                     // next event for the screen, VE_NON
 VoiceCfg voiceConfig();
 void voiceConfigure(const VoiceCfg &c);     // saves, and loads another wake word if needed
 void voiceEnroll(bool on, int spot);
+// The commands MultiNet listens for after the wake word: English text (lower case), its phonemes in
+// esp-sr's alphabet, and the id voiceCommand() returns for each (several phrases may share an id).
+// Applied within a moment.
+void voiceSetCommands(const char *const *phrases, const char *const *phonemes, const int16_t *ids, int n);
+int voiceCommandList(char *out, size_t n);  // the phrases, one per line; returns how many
+int voiceCommand();                         // id of the last command recognised, -1 none
+const char *voiceHeard();                   // what MultiNet heard last
 void voiceClear();                          // forget all voice match samples
 void voiceStatus(VoiceStatus &s);
 size_t voiceRecord(int16_t *out, size_t n); // the newest n microphone samples (16 kHz), for checking the mic

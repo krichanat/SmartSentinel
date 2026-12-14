@@ -40,6 +40,12 @@ data class Voice(
     val lastAt: Long = 0,
     val last: String? = null,
     val confidence: Int = 0,
+    /** Voice commands after the wake word (MultiNet7, English), whether that model is loaded, whether it is listening now. */
+    val cmd: Boolean = false,
+    val commands: Boolean = false,
+    val listening: Boolean = false,
+    /** The command phrases the hub listens for. */
+    val phrases: List<String> = emptyList(),
 ) {
     val wordLabel: String get() = words.getOrElse(word) { "" }
 }
@@ -70,7 +76,21 @@ data class HubState(
     val historyPoints: Int = 0,
     /** Worker host the hub is linked to, or empty; the app uses it to reach the hub from anywhere. */
     val cloudHost: String = "",
+    /** The Google Home devices the hub knows, with the names given on the hub. */
+    val ghome: List<HubHomeName> = emptyList(),
+    /** A voice command for the app to run on a Google Home device, while the hub waits for it. */
+    val cmd: HubCommand? = null,
 )
+
+/** A Google Home device as the hub has it: [alias] is the name given on the hub ("" = none), [voice] whether it has voice commands. */
+@Serializable
+@Immutable
+data class HubHomeName(val id: String = "", val alias: String = "", val voice: Boolean = false)
+
+/** "Turn [on] device [id]", heard by the hub; the app reports back with the same [seq]. */
+@Serializable
+@Immutable
+data class HubCommand(val seq: Long = 0, val id: String = "", val on: Boolean = false)
 
 /** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
 @Serializable

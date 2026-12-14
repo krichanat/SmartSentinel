@@ -434,4 +434,27 @@
     <string name="voice_adc_line">ADC %1$d (%2$d–%3$d) · %4$d/s</string>
     <string name="tap_once">Tap</string>
     <string name="tap_hint">Works like touching the light sensor: tap any number of times, or hold. Pages: 1 tap = next page, 2 = always-on, 3 = menu. Menu: 1 tap = next, 2 = open or save, hold = back.</string>
+    <string name="gh_names_title">Names on the hub</string>
+    <string name="gh_names_body">The hub’s screen can’t show Thai letters, and its voice commands are in English. Give a device a name for the hub only; Google Home keeps its own name.</string>
+    <string name="gh_names_in_home">In Google Home: %1$s</string>
+    <string name="gh_names_say">Say “turn on %1$s” after the wake word</string>
+    <string name="gh_names_no_voice">No voice command: use English words the hub can say</string>
+    <string name="gh_names_sending">Sending to the hub…</string>
+    <string name="gh_names_edit">Change name</string>
+    <string name="gh_names_dialog_title">Name on the hub</string>
+    <string name="gh_names_dialog_body">For “%1$s”. Only the hub uses this name.</string>
+    <string name="gh_names_field">Name</string>
+    <string name="gh_names_hint">English words, like Bedroom fan</string>
+    <string name="gh_names_latin_only">Use English letters: the hub’s screen and voice commands have no Thai</string>
+    <string name="gh_names_reset">Use Google Home name</string>
+    <string name="voice_cmd_group">Voice commands</string>
+    <string name="voice_cmd">Commands after the wake word</string>
+    <string name="voice_cmd_desc">Say the wake word, then “turn on the fan”. Downloads a 2.7 MB English model once.</string>
+    <string name="voice_cmd_ready">Say “%1$s”, then a command</string>
+    <string name="voice_cmd_listening">Listening for a command now</string>
+    <string name="voice_cmd_downloading">Downloading the command model, %1$d%%</string>
+    <string name="voice_cmd_loading">Loading the command model…</string>
+    <string name="voice_cmd_list">What you can say</string>
+    <string name="voice_cmd_list_none">Nothing yet</string>
+    <string name="voice_cmd_more">and %1$d more. Names are set on the Google Home page.</string>
 </resources>

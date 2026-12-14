@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -29,6 +30,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -52,7 +56,10 @@ import com.google.android.gms.home.matter.commissioning.CommissioningRequest
 import com.smartsentinel.R
 import com.smartsentinel.data.MatterInfo
 import com.smartsentinel.ghome.GoogleHomeBridge
+import com.smartsentinel.data.HomeDevice
+import com.smartsentinel.data.HubHomeName
 import com.smartsentinel.ui.devices.HomeDevicesList
+import com.smartsentinel.ui.devices.kindIcon
 import com.smartsentinel.ui.Nav
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
@@ -120,6 +127,7 @@ fun GoogleHomeScreen(vm: SentinelViewModel, nav: Nav) {
                     )
                     if (homeDevices.isEmpty()) Text(stringResource(R.string.gh_no_devices), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else HomeDevicesList(homeDevices) { id, on -> vm.setHomeDevice(id, on) }
+                    if (homeDevices.isNotEmpty() && state != null) HubNames(homeDevices.take(8), state?.ghome.orEmpty(), vm::setHomeAlias)
                 } else {
                     Text(stringResource(R.string.gh_not_set_up_body), style = MaterialTheme.typography.bodyLarge)
                 }
@@ -216,5 +224,75 @@ fun GoogleHomeConnect(status: GoogleHomeBridge.Status, onConnect: () -> Unit, mo
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.gh_connect))
         }
+    }
+}
+
+/**
+ * Names on the hub: the hub's screen has no Thai letters and its voice commands are English, so each
+ * device can get a name for the hub only (Google Home keeps its own). A row opens a dialog to change it.
+ */
+@Composable
+private fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, onSave: (String, String) -> Unit) {
+    var editing by remember { mutableStateOf<HomeDevice?>(null) }
+    val byId = hub.associateBy { it.id }
+    Text(stringResource(R.string.gh_names_title), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
+    Text(stringResource(R.string.gh_names_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column {
+        devices.forEachIndexed { i, d ->
+            val h = byId[d.id]
+            val alias = h?.alias.orEmpty()
+            val shown = alias.ifEmpty { d.name }
+            val supporting = buildString {
+                if (alias.isNotEmpty()) append(stringResource(R.string.gh_names_in_home, d.name)).append('\n')
+                append(
+                    when {
+                        h == null -> stringResource(R.string.gh_names_sending)
+                        h.voice -> stringResource(R.string.gh_names_say, shown.lowercase())
+                        else -> stringResource(R.string.gh_names_no_voice)
+                    },
+                )
+            }
+            SegmentedListItem(
+                onClick = { editing = d },
+                shapes = ListItemDefaults.segmentedShapes(i, devices.size),
+                modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+                leadingContent = { Icon(kindIcon(d.kind), contentDescription = null) },
+                supportingContent = { Text(supporting) },
+                trailingContent = { Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.gh_names_edit)) },
+            ) { Text(shown) }
+        }
+    }
+    editing?.let { d ->
+        val current = byId[d.id]?.alias.orEmpty()
+        var text by remember(d.id) { mutableStateOf(current.ifEmpty { d.name.takeIf { n -> n.all { it.code in 32..126 } }.orEmpty() }) }
+        val latin = text.all { it.code in 32..126 }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+            title = { Text(stringResource(R.string.gh_names_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.gh_names_dialog_body, d.name))
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { if (it.length <= 23) text = it },
+                        singleLine = true,
+                        isError = !latin,
+                        label = { Text(stringResource(R.string.gh_names_field)) },
+                        supportingText = { Text(stringResource(if (latin) R.string.gh_names_hint else R.string.gh_names_latin_only)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = latin, onClick = { onSave(d.id, text.trim()); editing = null }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                Row {
+                    if (current.isNotEmpty()) TextButton(onClick = { onSave(d.id, ""); editing = null }) { Text(stringResource(R.string.gh_names_reset)) }
+                    TextButton(onClick = { editing = null }) { Text(stringResource(android.R.string.cancel)) }
+                }
+            },
+        )
     }
 }

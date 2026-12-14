@@ -19,6 +19,8 @@ import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.SettingsVoice
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Place
@@ -148,6 +150,27 @@ fun VoiceScreen(vm: SentinelViewModel, nav: Nav) {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         HubItem(0, 2, Icons.Filled.RecordVoiceOver, stringResource(R.string.voice_word), "“${v.wordLabel}”") { dialog = "word" }
                         HubItem(1, 2, Icons.Filled.Tune, stringResource(R.string.voice_sens), stringResource(SENS_LABELS[v.sens.coerceIn(0, 2)])) { dialog = "sens" }
+                    }
+                }
+            }
+            item(key = "commands") {
+                Column {
+                    SectionHeader(stringResource(R.string.voice_cmd_group))
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        HubToggle(0, 2, Icons.Filled.SettingsVoice, stringResource(R.string.voice_cmd),
+                            when {
+                                !v.cmd -> stringResource(R.string.voice_cmd_desc)
+                                v.listening -> stringResource(R.string.voice_cmd_listening)
+                                v.commands -> stringResource(R.string.voice_cmd_ready, v.wordLabel)
+                                v.model == "downloading" -> stringResource(R.string.voice_cmd_downloading, v.progress)
+                                v.model == "error" -> stringResource(R.string.voice_model_error)
+                                else -> stringResource(R.string.voice_cmd_loading)
+                            },
+                            v.cmd, enabled = v.on) { vm.voice("cmd" to it) }
+                        HubItem(1, 2, Icons.Filled.FormatListBulleted, stringResource(R.string.voice_cmd_list),
+                            if (v.phrases.isEmpty()) stringResource(R.string.voice_cmd_list_none)
+                            else v.phrases.take(6).joinToString("\n") { "“$it”" } + if (v.phrases.size > 6) "\n" + stringResource(R.string.voice_cmd_more, v.phrases.size - 6) else "",
+                            enabled = v.cmd) { nav.googleHome() }
                     }
                 }
             }
