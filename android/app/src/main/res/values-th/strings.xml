@@ -312,13 +312,13 @@
     <string name="metric_lowest">ต่ำสุด</string>
     <string name="metric_average">เฉลี่ย</string>
     <string name="metric_at">เวลา %1$s</string>
-    <string name="outside_temp">นอกบ้าน %1$s °C</string>
+    <string name="outside_temp">นอกบ้าน&#160;%1$s&#160;°C</string>
     <string name="nav_activity">กิจกรรม</string>
     <string name="card_hourly">อุณหภูมิ 24 ชั่วโมงที่ผ่านมา</string>
     <string name="card_attention">ต้องดู</string>
     <string name="card_insight">ชั่วโมงที่ผ่านมา</string>
-    <string name="insight_up">ห้องร้อนขึ้น %1$s °C ในชั่วโมงที่ผ่านมา</string>
-    <string name="insight_down">ห้องเย็นลง %1$s °C ในชั่วโมงที่ผ่านมา</string>
+    <string name="insight_up">ห้องร้อนขึ้น %1$s&#160;°C ในชั่วโมงที่ผ่านมา</string>
+    <string name="insight_down">ห้องเย็นลง %1$s&#160;°C ในชั่วโมงที่ผ่านมา</string>
     <string name="insight_steady">อุณหภูมิในห้องคงที่ตลอดชั่วโมงที่ผ่านมา</string>
     <string name="in_room">ในห้อง</string>
     <string name="see_all_devices">อุปกรณ์ทั้งหมด</string>

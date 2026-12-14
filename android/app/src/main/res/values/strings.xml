@@ -313,13 +313,13 @@
     <string name="metric_lowest">Lowest</string>
     <string name="metric_average">Average</string>
     <string name="metric_at">at %1$s</string>
-    <string name="outside_temp">Outside %1$s °C</string>
+    <string name="outside_temp">Outside&#160;%1$s&#160;°C</string>
     <string name="nav_activity">Activity</string>
     <string name="card_hourly">Temperature, last 24 hours</string>
     <string name="card_attention">Needs attention</string>
     <string name="card_insight">Last hour</string>
-    <string name="insight_up">The room warmed up by %1$s °C in the last hour.</string>
-    <string name="insight_down">The room cooled down by %1$s °C in the last hour.</string>
+    <string name="insight_up">The room warmed up by %1$s&#160;°C in the last hour.</string>
+    <string name="insight_down">The room cooled down by %1$s&#160;°C in the last hour.</string>
     <string name="insight_steady">The room temperature has been steady for the last hour.</string>
     <string name="in_room">In the room</string>
     <string name="see_all_devices">All devices</string>
