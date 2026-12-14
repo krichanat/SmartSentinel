@@ -82,10 +82,93 @@ export class Hub {
       this.pending.get(m.id)(m);
       this.pending.delete(m.id);
     }
+    if (m.state) await this.reportState(m.state);
   }
 
-  async webSocketClose(ws, code) { try { ws.close(code, "closed"); } catch {} }
-  async webSocketError(ws) { try { ws.close(1011, "error"); } catch {} }
+  async webSocketClose(ws, code) {
+    try { ws.close(code, "closed"); } catch {}
+    await this.reportState(null);
+  }
+  async webSocketError(ws) {
+    try { ws.close(1011, "error"); } catch {}
+    await this.reportState(null);
+  }
+
+  // ---------- Report State (HomeGraph) ----------
+  // Pushes changed device states to Google, so Google Home shows live values and routines can
+  // react to them. Switches and lights go out at once; sensor readings at most once a minute.
+  async reportState(s) {
+    if (!this.env.HG_KEY || !(await this.linked())) return;
+    if (!(await this.ctx.storage.get("syncedV2"))) {
+      // Ask Google for a fresh SYNC once, so it learns the devices now report their state.
+      const t = await this.googleToken();
+      const r = t && await fetch("https://homegraph.googleapis.com/v1/devices:requestSync", {
+        method: "POST", headers: { Authorization: "Bearer " + t, "content-type": "application/json" },
+        body: JSON.stringify({ agentUserId: AGENT_USER, async: true }),
+      });
+      if (r?.ok) await this.ctx.storage.put("syncedV2", true);
+      else if (r) console.error("requestSync", r.status, await r.text());
+    }
+    this.reported ??= {};
+    const now = Date.now();
+    const sensorsDue = now - (this.sensorsAt ?? 0) >= 60_000;
+    const states = {};
+    for (const d of syncDevices(s ?? this.lastSyncState())) {
+      const { status, errorCode, ...st } = queryDevice(d.id, s);
+      const key = JSON.stringify(st);
+      if (this.reported[d.id] === key) continue;
+      if (d.type === "action.devices.types.SENSOR" && !sensorsDue && st.online) continue;
+      states[d.id] = st;
+    }
+    if (!Object.keys(states).length) return;
+    const token = await this.googleToken();
+    if (!token) return;
+    const r = await fetch("https://homegraph.googleapis.com/v1/devices:reportStateAndNotification", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), agentUserId: AGENT_USER, payload: { devices: { states } } }),
+    });
+    if (r.ok) {
+      for (const [id, st] of Object.entries(states)) this.reported[id] = JSON.stringify(st);
+      if (Object.keys(states).some((id) => id === "climate" || id === "outdoor")) this.sensorsAt = now;
+    } else {
+      console.error("reportState", r.status, await r.text());
+      if (r.status === 404) await this.ctx.storage.delete("linked"); // Google no longer knows this user
+    }
+  }
+
+  async linked() {
+    if (await this.ctx.storage.get("linked")) return true;
+    const any = (await this.ctx.storage.list({ prefix: "rt:", limit: 1 })).size > 0;  // linked before the flag existed
+    if (any) await this.ctx.storage.put("linked", true);
+    return any;
+  }
+
+  lastSyncState() {
+    return this.ctx.getWebSockets("hub")[0]?.deserializeAttachment()?.state ?? null;
+  }
+
+  // OAuth access token for the HomeGraph service account (signed JWT, cached ~1 h).
+  async googleToken() {
+    if (this.gTok && this.gTok.exp > Date.now() + 60_000) return this.gTok.token;
+    const now = Math.floor(Date.now() / 1000);
+    const claims = { iss: this.env.HG_EMAIL, scope: "https://www.googleapis.com/auth/homegraph", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 };
+    const enc = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+    const unsigned = enc({ alg: "RS256", typ: "JWT" }) + "." + enc(claims);
+    const pem = this.env.HG_KEY.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+    const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned)));
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: unsigned + "." + b64url(sig) }),
+    });
+    if (!r.ok) { console.error("google token", r.status, await r.text()); return null; }
+    const j = await r.json();
+    this.gTok = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 };
+    return this.gTok.token;
+  }
 
   // Sends one command and waits for the hub's answer (with its new state).
   command(cmd) {
@@ -147,6 +230,7 @@ export class Hub {
       if (!saved || saved.exp < Date.now() || saved.redirect_uri !== f.redirect_uri) return json({ error: "invalid_grant" }, 400);
       const refresh = randomToken();
       await this.ctx.storage.put("rt:" + (await sha256(refresh)), { at: Date.now() });
+      await this.ctx.storage.put("linked", true);
       return json({ token_type: "Bearer", access_token: await this.newAccess(), refresh_token: refresh, expires_in: ACCESS_TTL });
     }
     if (f.grant_type === "refresh_token") {
@@ -198,6 +282,8 @@ export class Hub {
         // Unlinked in Google Home: forget every token.
         const keys = [...(await this.ctx.storage.list({ prefix: "rt:" })).keys(), ...(await this.ctx.storage.list({ prefix: "at:" })).keys()];
         if (keys.length) await this.ctx.storage.delete(keys);
+        await this.ctx.storage.delete("linked");
+        this.reported = {};
         return json({});
       }
       default:
@@ -242,7 +328,7 @@ function syncDevices(s) {
       type: "action.devices.types.SENSOR",
       traits: ["action.devices.traits.TemperatureControl", "action.devices.traits.HumiditySetting"],
       name: { name: "Desk climate", nicknames: ["อุณหภูมิห้อง", "Sentinel"] },
-      willReportState: false,
+      willReportState: true,
       attributes: {
         queryOnlyTemperatureControl: true,
         temperatureUnitForUX: "C",
@@ -256,7 +342,7 @@ function syncDevices(s) {
       type: "action.devices.types.SENSOR",
       traits: ["action.devices.traits.SensorState", "action.devices.traits.TemperatureControl", "action.devices.traits.HumiditySetting"],
       name: { name: "Outdoor air", nicknames: ["อากาศนอกบ้าน", "ฝุ่น PM2.5"] },
-      willReportState: false,
+      willReportState: true,
       attributes: {
         sensorStatesSupported: [
           { name: "PM2.5", numericCapabilities: { rawValueUnit: "MICROGRAMS_PER_CUBIC_METER" } },
@@ -274,7 +360,7 @@ function syncDevices(s) {
       type: "action.devices.types.SWITCH",
       traits: ["action.devices.traits.OnOff"],
       name: { name: "Sentinel screen", nicknames: ["จอ Sentinel"] },
-      willReportState: false,
+      willReportState: true,
       deviceInfo: info,
     },
     {
@@ -282,7 +368,7 @@ function syncDevices(s) {
       type: "action.devices.types.LIGHT",
       traits: ["action.devices.traits.OnOff", "action.devices.traits.ColorSetting"],
       name: { name: "Sentinel light", nicknames: ["ไฟ Sentinel"] },
-      willReportState: false,
+      willReportState: true,
       attributes: { colorModel: "rgb" },
       deviceInfo: info,
     },
@@ -294,7 +380,7 @@ function syncDevices(s) {
       type: "action.devices.types.SWITCH",
       traits: ["action.devices.traits.OnOff"],
       name: { name: o.name },
-      willReportState: false,
+      willReportState: true,
       deviceInfo: info,
     });
   }
@@ -358,6 +444,7 @@ function toHubCommand(id, { command, params }) {
 
 // ---------- helpers ----------
 
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const round1 = (v) => Math.round(v * 10) / 10;
 const text = (t, status = 200) => new Response(t, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
