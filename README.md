@@ -176,13 +176,14 @@ Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wi
 
 1. **Home Wi-Fi.** On first boot the screen shows the hub's own Wi-Fi name and password. Join it, open `http://192.168.4.1` and choose your home network. You can also use the serial `wifi` command. The hub keeps its own access point on for the camera and for offline use.
 2. **Pair the app.** Use the home network or the hub's Wi-Fi. Hold BOOT for 1 s, then enter the 6-digit code in the app.
-3. **Remote access** (optional):
+3. **Remote access.** If the hub is linked to the cloud Worker (see [cloud-to-cloud](#without-a-google-home-hub-cloud-to-cloud)), the app reaches it from anywhere through the Worker: nothing to set up on the router, and it works behind double NAT or CGNAT. The hub reports the Worker's address, so the app learns it by itself the first time it connects at home.
+4. **Remote access by port forward** (optional, instead of the Worker):
    - Reserve the hub's IP on your router.
    - Forward an external TCP port (e.g. 8443) to the hub's port **443**. Never forward port 80.
    - In the app, set **Settings → Remote address** to `your-public-ip-or-ddns:8443`.
    - If the router's WAN IP is in `100.64.0.0/10`, you are behind CGNAT and port forwarding will not work.
 
-The app tries these in order: home address → `sentinel.local` → the hub's Wi-Fi → the remote address.
+The app tries these in order: home address → `sentinel.local` → the hub's Wi-Fi → the remote address → the cloud Worker. While away it checks for a closer route once a minute, so it moves back to the home network when you get home.
 
 ## Google Home
 
@@ -208,6 +209,7 @@ The hub is a **Matter** device over Wi-Fi with four endpoints: temperature senso
 `cloud/` is a Cloudflare Worker (free plan) that Google Home talks to instead:
 
 - The hub keeps an outgoing WebSocket (wss) open to the Worker, so no port forwarding is needed. It sends its state when something changes and answers commands.
+- The same socket carries the app's **remote access**. The app calls `https://<worker>/api/...` with its own token; the Worker forwards only the read and control calls (`info`, `state`, `events`, `history`, `camera/snapshot`, `camera/control`, `output`, `thresholds`, `ghome`, `display`) and never pairing, Wi-Fi setup or the MJPEG stream. The hub checks the token itself with the same lockout as on the LAN, and the Worker blocks an address for 15 minutes after 10 wrong tokens in 10 minutes. Through the Worker the camera is a still every second, and the app polls every 3 s (15 s in the background) to stay well inside the free plan.
 - The Worker does OAuth account linking (one-time link code), and Google's SYNC / QUERY / EXECUTE / DISCONNECT intents. Google sees: desk climate, outdoor air (PM2.5, temperature, humidity), the screen, the RGB light and the two outputs.
 
 Setup:

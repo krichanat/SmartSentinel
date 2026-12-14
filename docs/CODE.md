@@ -101,6 +101,13 @@
 - `tlsCalloc/tlsFree`: ตั้งด้วย `mbedtls_platform_set_calloc_free` ให้บล็อกตั้งแต่ 2 KB ของ mbedTLS ไปอยู่ PSRAM แรมภายในเลยพอสำหรับ Wi-Fi + Matter + TLS หลายตัวพร้อมกัน
 - `matterLoop` ส่งสีไฟให้ Matter ด้วย และตั้ง `mtSyncing` ไว้ตอนอัปเดตเอง เพราะ `onChange` ของ Matter ทำงานกับการอัปเดตของเราเองด้วย ไม่งั้นสีจะเด้งกลับ
 - Worker: ทุก request ส่งต่อไปที่ Durable Object ตัวเดียว (`Hub`) ที่ถือ WebSocket, token (เก็บเป็น SHA-256) และสถานะล่าสุด (`serializeAttachment`) ใช้ Hibernation API กับ auto-response `ping`→`pong` เลยไม่ต้องตื่นทุก 30 วิ
+- **เข้าจากนอกบ้านผ่าน Worker (`relay()` ใน Worker, `relayHttp()` ในตัวหลัก)**
+  - แอปเรียก `https://<worker>/api/...` พร้อม `Authorization: Bearer <token ของแอป>`
+  - Worker เช็กว่าเป็น method + path ที่อนุญาต (`RELAY`), body ไม่เกิน 2 KB, ไอพีไม่ถูกบล็อก แล้วส่ง `{"id":n,"http":{"m","p","a","b"}}` ผ่าน WebSocket
+  - ตัวหลัก `relayAllowed()` เช็กรายการเดียวกันซ้ำ, `relayAuth()` ตรวจ token ด้วยตัวนับล็อกเดียวกับ `authorized()` แล้วเรียก API ของตัวเองที่ `127.0.0.1:80` ด้วย `HTTPClient` กฎทุกอย่างของ handler เลยยังอยู่ครบ
+  - คำตอบเก็บใน `PsBuf` (PSRAM, สูงสุด 256 KB) ถ้าเป็นรูป JPEG เข้ารหัส base64 (`mbedtls_base64_encode`) ใส่ `b64`, ถ้าเป็น JSON ใส่ `b` ตรงๆ ด้วย `serialized()`
+  - Worker นับ 401 ต่อไอพี (`ban:<ip>` ใน storage) ผิด 10 ครั้งใน 10 นาทีบล็อก 15 นาที
+  - `/api/state` มี `cloudHost` แอปเก็บไว้ใช้เป็นทางสุดท้าย
 - OAuth: `/oauth/authorize` รับเฉพาะ redirect ของ Google, ใส่รหัสผิด 10 ครั้งล็อก 15 นาที; `/oauth/token` ออก access token 1 ชั่วโมงกับ refresh token; DISCONNECT ลบ token ทั้งหมด
 
 ### เครือข่าย
@@ -131,18 +138,21 @@
 - **`Models.kt`**
   - data class ที่ตรงกับ JSON ของตัวหลัก: `HubState`, `HubInfo`, `PairResponse`, `HubEvent` ฯลฯ
   - `Link`: สถานะการเชื่อมต่อ (NotPaired, Connecting, Online, Offline, Unauthorized, Demo)
-  - `Route`: ต่อผ่านทางไหน (บ้าน / Wi-Fi ตัวหลัก / นอกบ้าน)
+  - `Route`: ต่อผ่านทางไหน (บ้าน / Wi-Fi ตัวหลัก / นอกบ้าน / คลาวด์)
 - **`SentinelApi.kt`**
   - ไคลเอนต์ HTTP เบาๆ ด้วย `HttpURLConnection` ไม่ใช้ไลบรารีเพิ่ม
   - `stream()` แยก MJPEG ออกเป็นเฟรม `Bitmap` ใน `Flow`
   - **pin ใบรับรอง**: ถ้าเป็น `https` จะใช้ `pinnedFactory(pin)` เป็น `X509TrustManager` ที่คำนวณ SHA-256 ของใบรับรองจากเซิร์ฟเวอร์ แล้วเทียบกับค่าที่จำไว้ตอนจับคู่ ถ้าไม่ตรงจะตัดการเชื่อมต่อทันที **ก่อน** ส่ง token
   - hostname verifier ยอมทุกชื่อ เพราะชื่อเปลี่ยนได้ (DDNS/IP) ตัวยืนยันจริงคือลายนิ้วมือ
+  - `publicTls = true` (ทางคลาวด์): ใช้การตรวจใบรับรองปกติของ Android เพราะ Worker มีใบรับรองสาธารณะ
 - **`SettingsStore.kt`**: DataStore เก็บที่อยู่ในบ้าน, ที่อยู่นอกบ้าน, token, MAC, `tlsPin` และสวิตช์ต่างๆ
 - **`HubDiscovery.kt`**: ใช้ `NsdManager` หา `_sentinel._tcp`
   - API 34 ขึ้นไปใช้ `registerServiceInfoCallback`
   - API 33 ใช้ `resolveService` (เพราะ minSdk 33)
 - **`HubRepository.kt`** เป็นหัวใจของแอป:
-  - `findRoute()` ลองต่อทีละทาง: ที่อยู่ในบ้าน → mDNS → 192.168.4.1 → `https://ที่อยู่นอกบ้าน`
+  - `findRoute()` ลองต่อทีละทาง: ที่อยู่ในบ้าน → mDNS → 192.168.4.1 → `https://ที่อยู่นอกบ้าน` → `https://cloudHost` (ส่ง token ไปด้วยเพราะ Worker ไม่ส่งต่อถ้าไม่มี)
+    - ถ้าอยู่ทางนอกบ้านหรือคลาวด์ จะเรียก `findRoute()` ใหม่ทุก 1 นาที กลับบ้านแล้วจึงสลับมาใช้ LAN
+    - ทางคลาวด์ poll ทุก 3 วิ (เบื้องหลัง 15 วิ) และกล้องใช้ `snapshot()` ทุก 1 วิแทน MJPEG
     - ทุกทางต้องเจอ MAC ตรงกับที่จับคู่ไว้ จึงไม่ต่อผิดเครื่อง
   - `poll` ทุก 2 วิตอนเปิดแอปอยู่ และทุก 5 วิตอนอยู่เบื้องหลัง
   - `syncEvents()` ดึง event ใหม่แล้วส่งเป็นแจ้งเตือน

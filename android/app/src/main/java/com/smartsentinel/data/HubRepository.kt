@@ -40,7 +40,8 @@ import kotlin.math.sin
  * and forwards Google Home states to the hub's OLED.
  *
  * Route order: home network address (saved or found by mDNS) → the hub's own Wi-Fi (192.168.4.1,
- * works with the router down) → the remote address (VPN) when away from home.
+ * works with the router down) → the remote address (port forward), if set → the Cloudflare Worker the
+ * hub is linked to (works from anywhere, nothing to set up on the router).
  */
 class HubRepository(
     private val store: SettingsStore,
@@ -73,6 +74,7 @@ class HubRepository(
     private var base: String? = null
     private var route: Route? = null
     private var routeFor: Settings? = null
+    private var routeAt = 0L
     private var lastEventId = -1L
     private var lastBoot: Long? = null
     private var lastPushed: Pair<List<HomeDevice>, Long>? = null
@@ -99,7 +101,7 @@ class HubRepository(
         if (foreground) foregroundWatchers.update { (it - 1).coerceAtLeast(0) }
     }
 
-    private fun api(s: Settings = settings.value) = SentinelApi(base ?: "", s.token, s.tlsPin)
+    private fun api(s: Settings = settings.value) = SentinelApi(base ?: "", s.token, s.tlsPin, publicTls = route == Route.CLOUD)
 
     private suspend fun pollLoop() {
         var failures = 0
@@ -109,10 +111,14 @@ class HubRepository(
                 s.demo -> { demoTick(); delay(2000); continue }
                 !s.paired -> { _link.value = Link.NotPaired; _state.value = null; delay(1000); continue }
             }
-            if (base == null || routeFor?.let { it.homeHost != s.homeHost || it.remoteHost != s.remoteHost || it.token != s.token } == true) {
+            // Away from home, look for a closer route once a minute, so coming home switches back to the LAN.
+            val away = route == Route.REMOTE || route == Route.CLOUD
+            if (base == null || (away && System.currentTimeMillis() - routeAt > 60_000) ||
+                routeFor?.let { it.homeHost != s.homeHost || it.remoteHost != s.remoteHost || it.cloudHost != s.cloudHost || it.token != s.token } == true) {
                 if (_link.value !is Link.Online) _link.value = Link.Connecting
                 findRoute(s)
                 routeFor = s
+                routeAt = System.currentTimeMillis()
             }
             val b = base
             if (b == null) {
@@ -124,6 +130,7 @@ class HubRepository(
                 val st = api(s).state()
                 _state.value = st
                 _link.value = Link.Online(route ?: Route.HOME_NETWORK, b)
+                if (st.cloudHost.isNotEmpty() && st.cloudHost != s.cloudHost) store.setCloudHost(st.cloudHost)
                 failures = 0
                 syncEvents(st, s)
                 pushHome()
@@ -136,7 +143,9 @@ class HubRepository(
                 base = null
                 if (++failures >= 2) _link.value = Link.Offline(e.message)
             }
-            delay(if (foregroundWatchers.value > 0) 2000 else 5000)
+            // Through the Worker each poll is a request on the free plan's daily quota: poll less often.
+            val fg = foregroundWatchers.value > 0
+            delay(if (route == Route.CLOUD) (if (fg) 3000 else 15_000) else (if (fg) 2000 else 5000))
         }
     }
 
@@ -151,10 +160,18 @@ class HubRepository(
             _discovered.value.forEach { add(it to Route.HOME_NETWORK) }
             add(HUB_WIFI_HOST to Route.HUB_WIFI)
             if (s.remoteHost.isNotBlank()) add(s.remoteHost to Route.REMOTE)
+            if (s.cloudHost.isNotBlank()) add(s.cloudHost to Route.CLOUD)
         }.distinctBy { it.first }
         for ((host, r) in candidates) {
-            val u = if (r == Route.REMOTE) remoteUrl(host) else url(host)
-            val info = runCatching { SentinelApi(u, null, s.tlsPin).info(if (r == Route.REMOTE) 5000 else 1500) }.getOrNull() ?: continue
+            val u = when (r) { Route.REMOTE -> remoteUrl(host); Route.CLOUD -> "https://${host.trimEnd('/')}"; else -> url(host) }
+            // The Worker forwards nothing without a token, so the token goes along there; the hub checks it.
+            val info = runCatching {
+                when (r) {
+                    Route.CLOUD -> SentinelApi(u, s.token, publicTls = true).info(10_000)
+                    Route.REMOTE -> SentinelApi(u, null, s.tlsPin).info(5000)
+                    else -> SentinelApi(u, null, s.tlsPin).info(1500)
+                }
+            }.getOrNull() ?: continue
             if (s.hubMac.isNotEmpty() && !info.mac.equals(s.hubMac, ignoreCase = true)) continue  // a different hub
             base = u
             route = r
@@ -303,7 +320,11 @@ class HubRepository(
     fun cameraFrames(): Flow<Bitmap> = link.map { l -> l }.flatMapLatest { l ->
         when (l) {
             is Link.Demo -> flow { var i = 0; while (true) { emit(demoFrame(i++)); delay(100) } }
-            is Link.Online -> SentinelApi(l.base, settings.value.token, settings.value.tlsPin).stream()
+            // The Worker can't carry the MJPEG stream; through it the live view is a still every second.
+            is Link.Online -> if (l.route == Route.CLOUD) flow {
+                val api = SentinelApi(l.base, settings.value.token, publicTls = true)
+                while (true) { api.snapshot()?.let { emit(it) }; delay(1000) }
+            } else SentinelApi(l.base, settings.value.token, settings.value.tlsPin).stream()
             else -> emptyFlow()
         }
     }

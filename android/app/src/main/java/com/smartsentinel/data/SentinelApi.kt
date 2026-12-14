@@ -34,13 +34,19 @@ class HttpException(val code: Int, message: String) : IOException(message)
  * that the server's certificate SHA-256 equals [pin], learnt when pairing on the home network.
  * Any other certificate (a man in the middle) is refused before the token is sent.
  */
-class SentinelApi(private val base: String, private val token: String?, private val pin: String = "") {
+class SentinelApi(
+    private val base: String,
+    private val token: String?,
+    private val pin: String = "",
+    /** Through the Cloudflare Worker: a normal public certificate, checked the usual way (no pin). */
+    private val publicTls: Boolean = false,
+) {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     private fun open(path: String, timeoutMs: Int = 4000): HttpURLConnection =
         (URL(base + path).openConnection() as HttpURLConnection).apply {
-            if (this is HttpsURLConnection) {
+            if (this is HttpsURLConnection && !publicTls) {
                 sslSocketFactory = pinnedFactory(pin)
                 hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }  // identity comes from the pin
             }

@@ -16,6 +16,8 @@ data class Settings(
     val homeHost: String = "",
     /** Public address + forwarded port of the home router (e.g. myhome.ddns.net:8443), reached over pinned HTTPS. */
     val remoteHost: String = "",
+    /** Host of the Cloudflare Worker the hub is linked to (learnt from the hub); the route when away. */
+    val cloudHost: String = "",
     val token: String = "",
     val hubMac: String = "",
     /** SHA-256 fingerprint of the hub's HTTPS certificate, learnt when pairing at home. */
@@ -31,6 +33,7 @@ class SettingsStore(private val context: Context) {
     private object K {
         val home = stringPreferencesKey("home_host")
         val remote = stringPreferencesKey("remote_host")
+        val cloud = stringPreferencesKey("cloud_host")
         val token = stringPreferencesKey("token")
         val mac = stringPreferencesKey("hub_mac")
         val pin = stringPreferencesKey("tls_pin")
@@ -43,6 +46,7 @@ class SettingsStore(private val context: Context) {
         Settings(
             homeHost = p[K.home] ?: "",
             remoteHost = p[K.remote] ?: "",
+            cloudHost = p[K.cloud] ?: "",
             token = p[K.token] ?: "",
             hubMac = p[K.mac] ?: "",
             tlsPin = p[K.pin] ?: "",
@@ -65,9 +69,11 @@ class SettingsStore(private val context: Context) {
         it.remove(K.mac)
         it.remove(K.pin)
         it.remove(K.home)
+        it.remove(K.cloud)
     }
 
     suspend fun setHomeHost(v: String) = context.dataStore.edit { it[K.home] = v.trim() }
+    suspend fun setCloudHost(v: String) = context.dataStore.edit { it[K.cloud] = v.trim() }
     suspend fun setRemoteHost(v: String) = context.dataStore.edit { it[K.remote] = v.trim() }
     suspend fun setMonitor(v: Boolean) = context.dataStore.edit { it[K.monitor] = v }
     suspend fun setAlerts(v: Boolean) = context.dataStore.edit { it[K.alerts] = v }

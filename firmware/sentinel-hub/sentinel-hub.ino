@@ -44,6 +44,7 @@
 #include <esp_transport_ws.h>
 #include <esp_crt_bundle.h>
 #include <mbedtls/platform.h>
+#include <mbedtls/base64.h>
 #include "secrets.h"
 #ifndef SENTINEL_CLOUD_HOST
 #define SENTINEL_CLOUD_HOST ""  // Google Home cloud link (cloud/ Worker); empty = off
@@ -1544,6 +1545,7 @@ static void fillState(JsonDocument &d) {
   if (!bootId) bootId = esp_random() | 1;  // first call is well after Wi-Fi start, so the RNG has entropy
   d["boot"] = bootId;
   d["uptime"] = millis() / 1000;
+  if (SENTINEL_CLOUD_HOST[0]) d["cloudHost"] = SENTINEL_CLOUD_HOST;  // the app reaches the hub through it when away
   time_t now = time(nullptr);
   if (now > 1700000000) d["time"] = (uint32_t)now;
   JsonObject s = d["sensor"].to<JsonObject>();
@@ -2514,12 +2516,122 @@ static const char *cloudRun(JsonVariantConst cmd) {
   return "unknown_command";
 }
 
+// ---------- Remote access through the cloud link ----------
+// The app reaches the hub from anywhere through the Worker, with no port forwarding: the Worker sends
+// {"id":n,"http":{"m":method,"p":path,"a":token,"b":body}} and the hub answers
+// {"id":n,"http":{"s":status,"t":type,"b":json}} (or "b64" for a JPEG). The hub checks the token here,
+// with the same lockout as the HTTP API, then calls its own API on 127.0.0.1, so every rule of the
+// handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
+// anyway), the Wi-Fi setup pages or the camera stream.
+static bool relayAllowed(const char *m, const char *p) {
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control"};
+  static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
+  size_t n = strcspn(p, "?");
+  auto in = [&](const char *const *list, size_t count) {
+    for (size_t i = 0; i < count; i++) if (strlen(list[i]) == n && !strncmp(p, list[i], n)) return true;
+    return false;
+  };
+  if (!strcmp(m, "GET")) return in(gets, sizeof(gets) / sizeof(gets[0]));
+  if (!strcmp(m, "POST")) return in(posts, sizeof(posts) / sizeof(posts[0]));
+  return false;
+}
+
+// 0 when the token is one of the paired phones', else 401, or 429 while the API is locked.
+static int relayAuth(const char *tok) {
+  Guard g;
+  if ((int32_t)(lockedUntil - millis()) > 0) return 429;
+  if (tok[0]) for (auto &t : tokens) if (t.length() && t == tok) return 0;
+  if (millis() - badAuthWindow > 60000) { badAuthWindow = millis(); badAuthCount = 0; }
+  if (++badAuthCount > 20) { lockedUntil = millis() + 60000; badAuthCount = 0; addEvent("auth_lock", true, 20); }
+  return 401;
+}
+
+// Collects a response body in PSRAM (a week of history is ~70 KB).
+struct PsBuf : public Stream {  // HTTPClient::writeToStream wants a Stream; only writing is used
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  uint8_t *d = nullptr;
+  size_t n = 0, cap = 0;
+  bool full = false;
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *s, size_t l) override {
+    if (n + l > cap) {
+      size_t nc = max(cap * 2, n + l + 4096);
+      uint8_t *q = nc <= 256 * 1024 ? (uint8_t *)ps_realloc(d, nc) : nullptr;
+      if (!q) { full = true; return 0; }
+      d = q; cap = nc;
+    }
+    memcpy(d + n, s, l);
+    n += l;
+    return l;
+  }
+  ~PsBuf() { free(d); }
+};
+
+static String relayHttp(JsonVariantConst id, JsonVariantConst h) {
+  const char *m = h["m"] | "GET", *p = h["p"] | "", *a = h["a"] | "", *b = h["b"] | "";
+  JsonDocument out;
+  out["id"] = id;
+  JsonObject r = out["http"].to<JsonObject>();
+  auto fail = [&](int status, const char *err) {
+    r["s"] = status;
+    r["b"] = String("{\"error\":\"") + err + "\"}";
+    String s;
+    serializeJson(out, s);
+    return s;
+  };
+  if (!relayAllowed(m, p)) return fail(403, "not_remote");
+  if (int st = relayAuth(a)) return fail(st, st == 429 ? "locked" : "unauthorized");
+
+  WiFiClient c;
+  HTTPClient http;
+  http.setTimeout(12000);
+  if (!http.begin(c, "127.0.0.1", 80, p)) return fail(502, "relay");
+  http.addHeader("Authorization", String("Bearer ") + a);
+  const char *keys[] = {"Content-Type"};
+  http.collectHeaders(keys, 1);
+  int code;
+  if (!strcmp(m, "POST")) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.POST((uint8_t *)b, strlen(b));
+  } else {
+    code = http.GET();
+  }
+  if (code <= 0) { http.end(); return fail(502, "relay"); }
+  String type = http.header("Content-Type");
+  PsBuf body;
+  http.writeToStream(&body);
+  http.end();
+  if (body.full) return fail(502, "too_large");
+
+  r["s"] = code;
+  r["t"] = type;
+  String s;
+  if (type.startsWith("image/")) {
+    size_t need = 0;
+    mbedtls_base64_encode(nullptr, 0, &need, body.d, body.n);
+    char *enc = (char *)ps_malloc(need + 1);
+    if (!enc) return fail(502, "memory");
+    mbedtls_base64_encode((unsigned char *)enc, need, &need, body.d, body.n);
+    enc[need] = 0;
+    r["b64"] = (const char *)enc;
+    serializeJson(out, s);
+    free(enc);
+  } else {
+    if (body.n) r["b"] = serialized((const char *)body.d, body.n);
+    else r["b"] = "{}";
+    serializeJson(out, s);
+  }
+  return s;
+}
+
 static bool cloudSend(esp_transport_handle_t ws, const String &s) {
   return esp_transport_ws_send_raw(ws, (ws_transport_opcodes_t)(WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN), s.c_str(), s.length(), 5000) >= 0;
 }
 
 static void cloudTask(void *) {
-  static char buf[1024];
+  static char buf[4096];  // requests from the Worker are small (POST bodies are at most 2 KB)
   uint32_t backoff = 5000;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) { vTaskDelay(pdMS_TO_TICKS(2000)); continue; }  // TLS needs the clock
@@ -2545,7 +2657,10 @@ static void cloudTask(void *) {
           if (op == WS_TRANSPORT_OPCODES_TEXT && strncmp(buf, "pong", n)) {
             buf[n] = 0;
             JsonDocument in;
-            if (!deserializeJson(in, buf) && in["id"].is<int>()) {
+            if (!deserializeJson(in, buf) && in["id"].is<int>() && in["http"].is<JsonObjectConst>()) {
+              String s = relayHttp(in["id"], in["http"]);
+              if (!cloudSend(ws, s)) break;
+            } else if (in["id"].is<int>()) {
               const char *err = cloudRun(in["cmd"]);
               JsonDocument out;
               out["id"] = in["id"];

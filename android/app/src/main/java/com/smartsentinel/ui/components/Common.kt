@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AssistChip
@@ -94,6 +95,7 @@ fun linkText(link: Link): String = when (link) {
         Route.HOME_NETWORK -> stringResource(R.string.link_home)
         Route.HUB_WIFI -> stringResource(R.string.link_hub_wifi)
         Route.REMOTE -> stringResource(R.string.link_remote)
+        Route.CLOUD -> stringResource(R.string.link_cloud)
     }
 }
 
@@ -104,7 +106,8 @@ fun LinkChip(link: Link, onClick: () -> Unit) {
         is Link.Online -> when (link.route) {
             Route.HOME_NETWORK -> Icons.Filled.Home
             Route.HUB_WIFI -> Icons.Filled.Wifi
-            Route.REMOTE -> Icons.Filled.Cloud
+            Route.REMOTE -> Icons.Filled.Public
+            Route.CLOUD -> Icons.Filled.Cloud
         }
         Link.Demo -> Icons.Filled.Science
         Link.Unauthorized -> Icons.Filled.Lock

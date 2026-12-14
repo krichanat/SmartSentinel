@@ -27,6 +27,8 @@ data class HubState(
     val matter: MatterInfo = MatterInfo(),
     /** Points stored for the history charts (one every 5 minutes, up to 7 days). */
     val historyPoints: Int = 0,
+    /** Worker host the hub is linked to, or empty; the app uses it to reach the hub from anywhere. */
+    val cloudHost: String = "",
 )
 
 /** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
@@ -219,7 +221,8 @@ data class HubEvent(val id: Long, val type: String, val active: Boolean, val val
 data class PairResponse(val token: String = "", val mac: String = "", val tls: String = "", val error: String? = null)
 
 /** How the phone currently reaches the hub. */
-enum class Route { HOME_NETWORK, HUB_WIFI, REMOTE }
+/** How the app reaches the hub. CLOUD goes through the Cloudflare Worker the hub keeps a socket open to. */
+enum class Route { HOME_NETWORK, HUB_WIFI, REMOTE, CLOUD }
 
 sealed interface Link {
     /** No hub saved yet: the user has to pair. */

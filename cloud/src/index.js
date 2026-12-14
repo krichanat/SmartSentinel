@@ -8,6 +8,11 @@
 // - /hub: the hub keeps a WebSocket open here (Authorization: Bearer HUB_KEY). It sends
 //   {"state":{...}} when something changes, and answers {"id":n,"cmd":{...}} with {"id":n,"state":{...}}.
 //
+// - /api/...: remote access for the Android app, without port forwarding. The Worker forwards an allowed
+//   API request over the hub's socket as {"id":n,"http":{"m","p","a","b"}}; the hub checks the app's token
+//   itself and answers {"id":n,"http":{"s":status,"t":type,"b":json | "b64":bytes}}. Pairing, the Wi-Fi
+//   setup pages and the camera stream are never forwarded.
+//
 // Everything runs in one Durable Object, so the socket, tokens and last state live in one place.
 
 export default {
@@ -22,6 +27,16 @@ const ACCESS_TTL = 3600; // seconds
 const CODE_TTL = 600_000; // ms
 const CMD_TIMEOUT = 8000; // ms
 const HUB_SILENT_MS = 90_000; // no ping for this long = offline
+const RELAY_TIMEOUT = 15_000; // ms; a week of history is ~70 KB from the hub
+const RELAY_MAX_BODY = 2048;  // bytes the app may POST
+// API calls the app may make from outside the home. Everything else (pairing, setup, stream) stays on the LAN.
+const RELAY = {
+  GET: ["/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control"],
+  POST: ["/api/output", "/api/thresholds", "/api/ghome", "/api/display"],
+};
+const RELAY_BAN_FAILS = 10;        // wrong tokens from one address ...
+const RELAY_BAN_WINDOW = 600_000;  // ... within 10 minutes ...
+const RELAY_BAN_MS = 900_000;      // ... block that address for 15 minutes
 
 export class Hub {
   constructor(ctx, env) {
@@ -42,7 +57,9 @@ export class Hub {
         case "/oauth/token": return this.token(request);
         case "/smarthome": return this.smarthome(request);
         case "/": return text("Smart Sentinel ↔ Google Home");
-        default: return text("Not found", 404);
+        default:
+          if (url.pathname.startsWith("/api/")) return this.relay(request, url);
+          return text("Not found", 404);
       }
     } catch (e) {
       console.error(e);
@@ -172,14 +189,58 @@ export class Hub {
 
   // Sends one command and waits for the hub's answer (with its new state).
   command(cmd) {
+    return this.ask({ cmd }, CMD_TIMEOUT);
+  }
+
+  // Sends a message with a fresh id over the hub's socket; resolves with the answer, or null.
+  ask(msg, timeoutMs) {
     const ws = this.hubSocket();
     if (!ws) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.pending.delete(id); resolve(null); }, CMD_TIMEOUT);
+      const timer = setTimeout(() => { this.pending.delete(id); resolve(null); }, timeoutMs);
       this.pending.set(id, (m) => { clearTimeout(timer); resolve(m); });
-      ws.send(JSON.stringify({ id, cmd }));
+      ws.send(JSON.stringify({ id, ...msg }));
     });
+  }
+
+  // ---------- remote access for the app ----------
+  // The hub decides whether the token is valid (and keeps its own lockout); the Worker only limits
+  // what may be called, how big a request is, and blocks an address that keeps sending wrong tokens.
+  async relay(request, url) {
+    if (!RELAY[request.method]?.includes(url.pathname)) return json({ error: "not_remote" }, 403);
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const banKey = "ban:" + ip;
+    const ban = await this.ctx.storage.get(banKey);
+    if (ban && Date.now() < ban.until) return json({ error: "locked" }, 429);
+    const token = bearer(request);
+    if (token.length < 16) return json({ error: "unauthorized" }, 401);
+    const body = request.method === "POST" ? await request.text() : "";
+    if (body.length > RELAY_MAX_BODY) return json({ error: "too_large" }, 413);
+    if (!this.hubSocket()) return json({ error: "hub_offline" }, 503);
+
+    const m = await this.ask({ http: { m: request.method, p: url.pathname + url.search, a: token, b: body } }, RELAY_TIMEOUT);
+    const r = m?.http;
+    if (!r) return json({ error: "hub_timeout" }, 504);
+
+    if (r.s === 401) {
+      const now = Date.now();
+      const b = ban && now - ban.since < RELAY_BAN_WINDOW ? ban : { since: now, fails: 0, until: 0 };
+      b.fails++;
+      if (b.fails >= RELAY_BAN_FAILS) b.until = now + RELAY_BAN_MS;
+      await this.ctx.storage.put(banKey, b);
+    } else if (ban && r.s < 400) {
+      await this.ctx.storage.delete(banKey);
+    }
+
+    const headers = { "content-type": r.t || "application/json", "cache-control": "no-store" };
+    if (r.b64 !== undefined) {
+      const bin = atob(r.b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Response(bytes, { status: r.s, headers });
+    }
+    return new Response(typeof r.b === "string" ? r.b : JSON.stringify(r.b ?? {}), { status: r.s, headers });
   }
 
   // ---------- OAuth (account linking) ----------

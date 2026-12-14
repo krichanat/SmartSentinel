@@ -20,6 +20,7 @@
     <string name="link_home">เชื่อมต่อแล้ว · เครือข่ายบ้าน</string>
     <string name="link_hub_wifi">เชื่อมต่อแล้ว · Wi-Fi ของตัวหลัก</string>
     <string name="link_remote">เชื่อมต่อแล้ว · จากนอกบ้าน</string>
+    <string name="link_cloud">เชื่อมต่อแล้ว · ผ่านคลาวด์</string>
 
     <string name="welcome_title">ยินดีต้อนรับสู่ Smart Sentinel</string>
     <string name="welcome_body">จับคู่โทรศัพท์กับตัวหลักก่อน กดปุ่ม BOOT บนตัวหลักค้างไว้ 1 วินาที แล้วใส่รหัสที่ขึ้นบนจอ</string>
@@ -121,7 +122,7 @@
     <string name="home_address_hint">IP ของตัวหลักในเครือข่ายบ้าน เว้นว่างไว้เพื่อให้แอปหาเอง</string>
     <string name="auto_discover">หาอัตโนมัติ</string>
     <string name="remote_address">ที่อยู่จากนอกบ้าน</string>
-    <string name="remote_address_hint">IP สาธารณะหรือชื่อ DDNS ของบ้าน กับพอร์ตที่ forward ใน router ไปยังพอร์ต 443 ของตัวหลัก เช่น myhome.ddns.net:8443</string>
+    <string name="remote_address_hint">IP สาธารณะหรือชื่อ DDNS ของบ้าน กับพอร์ตที่ forward ใน router ไปยังพอร์ต 443 ของตัวหลัก เช่น myhome.ddns.net:8443 ไม่ต้องตั้งถ้าตัวหลักเชื่อมคลาวด์ไว้แล้ว แอปจะเชื่อมผ่านคลาวด์เอง</string>
     <string name="remote_address_none">ยังไม่ได้ตั้ง</string>
     <string name="remote_note">ในบ้านใช้ได้แม้อินเทอร์เน็ตล่ม (ผ่านเราเตอร์หรือ Wi-Fi ของตัวหลัก) ถ้าอยู่นอกบ้าน แอปจะต่อผ่านพอร์ตที่ forward ไว้ด้วย HTTPS และเชื่อเฉพาะใบรับรองที่เห็นตอนจับคู่</string>
     <string name="alerts_toggle">การแจ้งเตือน</string>

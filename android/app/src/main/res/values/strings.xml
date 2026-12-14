@@ -21,6 +21,7 @@
     <string name="link_home">Connected · home network</string>
     <string name="link_hub_wifi">Connected · hub Wi-Fi</string>
     <string name="link_remote">Connected · remote</string>
+    <string name="link_cloud">Connected · through the cloud</string>
 
     <string name="welcome_title">Welcome to Smart Sentinel</string>
     <string name="welcome_body">Pair this phone with your hub. Hold the BOOT button on the hub for a second and enter the code shown on its screen.</string>
@@ -122,7 +123,7 @@
     <string name="home_address_hint">The hub’s IP on the home network. Leave empty to find it automatically.</string>
     <string name="auto_discover">Find automatically</string>
     <string name="remote_address">Remote address</string>
-    <string name="remote_address_hint">Your home’s public IP or DDNS name and the port forwarded on the router to the hub’s port 443, e.g. myhome.ddns.net:8443</string>
+    <string name="remote_address_hint">Your home’s public IP or DDNS name and the port forwarded on the router to the hub’s port 443, e.g. myhome.ddns.net:8443. Not needed when the hub is linked to the cloud: the app then reaches it through the cloud.</string>
     <string name="remote_address_none">Not set</string>
     <string name="remote_note">At home the app works without internet (router or the hub’s own Wi-Fi). Away from home it connects through the router’s port forward over HTTPS, and only trusts the certificate it saw when pairing.</string>
     <string name="alerts_toggle">Alert notifications</string>
