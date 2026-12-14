@@ -113,7 +113,7 @@ fun AirSection(vm: SentinelViewModel, air: com.smartsentinel.data.Air?, iq: com.
     SectionHeader(stringResource(R.string.air_section))
     Column(Modifier.padding(horizontal = 16.dp)) {
         HubItem(0, 2, Icons.Filled.Air, stringResource(R.string.air_now),
-            if (air == null) stringResource(R.string.air_none)
+            if (air == null) stringResource(R.string.air_no_reading)
             else stringResource(R.string.air_now_line, "%.0f".format(air.pm25), air.aqi,
                 if (air.source == "iqair") "IQAir" + (if (air.city.isNotEmpty()) " · ${air.city}" else "") else "Open-Meteo")) {}
         HubItem(1, 2, Icons.Filled.Key, stringResource(R.string.iqair_key),

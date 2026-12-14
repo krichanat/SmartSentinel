@@ -468,7 +468,7 @@
     <string name="page_air">PM2.5 page</string>
     <string name="air_section">Air quality</string>
     <string name="air_now">PM2.5 outside</string>
-    <string name="air_none">No reading yet: weather must be on</string>
+    <string name="air_no_reading">No reading yet: weather must be on</string>
     <string name="air_now_line">%1$s µg/m³ · US AQI %2$d · from %3$s</string>
     <string name="iqair_key">IQAir key</string>
     <string name="iqair_key_none">Not set: PM2.5 comes from Open-Meteo. Add your free IQAir key to get the AirVisual numbers.</string>

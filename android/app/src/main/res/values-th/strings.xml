@@ -467,7 +467,7 @@
     <string name="page_air">หน้า PM2.5</string>
     <string name="air_section">คุณภาพอากาศ</string>
     <string name="air_now">PM2.5 ข้างนอก</string>
-    <string name="air_none">ยังไม่มีค่า ต้องเปิดสภาพอากาศไว้</string>
+    <string name="air_no_reading">ยังไม่มีค่า ต้องเปิดสภาพอากาศไว้</string>
     <string name="air_now_line">%1$s µg/m³ · US AQI %2$d · จาก %3$s</string>
     <string name="iqair_key">คีย์ IQAir</string>
     <string name="iqair_key_none">ยังไม่ได้ตั้ง PM2.5 จะมาจาก Open-Meteo ใส่คีย์ IQAir ฟรีของเรา เพื่อให้ได้ค่าเดียวกับแอป AirVisual</string>

@@ -613,6 +613,17 @@ static bool lightHeld = false;                     // a finger is on the light s
 static bool lightMute = false;                     // ignore the sensor until the finger is lifted (after suspend)
 static bool bootIgnore = false;                    // ignore BOOT until it is let go (it just woke the hub)
 static void powerTap();
+// Diagnostics: the last UI events (shown in /api/info as "ui"), to see what closed a menu.
+static char uiLog[10][24];
+static uint8_t uiLogN = 0;
+static void uiEvt(const char *fmt, ...) {
+  char b[20];
+  va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+  memmove(&uiLog[1], &uiLog[0], sizeof(uiLog[0]) * 9);
+  snprintf(uiLog[0], sizeof(uiLog[0]), "%lu %s", (unsigned long)(millis() / 100 % 100000), b);
+  uiLogN = min(uiLogN + 1, 10);
+}
+static uint32_t tofNearSince = 0;  // when the current hand-near streak began
 
 static UiMode uiMode = UI_PAGES;
 static int menuIndex = 0;
@@ -736,6 +747,7 @@ static void fmtValue(int i, int v, char *out, size_t n) {
 static void menuValueText(int i, char *out, size_t n) { fmtValue(i, menuGet(i), out, n); }
 
 static void menuExit() {
+  uiEvt("menuExit m%d", uiMode);
   if (uiMode == UI_EDIT) menuSave(menuIndex);
   uiDirty = true;
   uiMode = UI_PAGES;
@@ -757,6 +769,7 @@ static void onTaps(int n) {
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
   wakeScreen();                                  // restarts the sleep countdown
   Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
+  uiEvt("tap%d m%d %s", n, uiMode, wakeSrc);
   if (uiMode == UI_POWER) { if (n == 1) powerTap(); return; }  // 1 tap: frame to the next item
   if (n == 7) { if (uiMode == UI_EDIT) menuSave(menuIndex); uiMode = UI_DEVASK; return; }  // developer mode?
   if (n > 3) return;                                                                     // 4-6 taps: nothing
@@ -896,18 +909,24 @@ static void powerOpen() {
   pwAction = -1;
   wakeSrc = "power";
   uiDirty = true;
+  uiEvt("popen");
 }
 
-static void powerClose() { uiMode = UI_PAGES; pageAt = millis(); uiDirty = true; }
+static void powerClose(const char *why) { uiEvt("pclose %s", why); uiMode = UI_PAGES; pageAt = millis(); uiDirty = true; }
+
+static bool pwByTouch = false;  // the running countdown is a finger (sensor or app), not the ToF
 
 static void powerTap() {
-  if (pwAction >= 0 || pwHoldStart) return;
+  if (pwAction >= 0 || (pwHoldStart && pwByTouch)) return;
+  pwHoldStart = 0;  // a tap means the hand at the ToF was only passing by
+  pwEmptyAt = 0;
   pwFrom = pwSel;
   pwSel = (pwSel + 1) % PW_N;
   pwMoveAt = pwInputAt = millis();
 }
 
-static bool tofHand() { return tofOk && tofNear; }
+// A hand counts at the ToF after 0.8 s in front of it: tapping the light sensor next to it passes by quicker.
+static bool tofHand() { return tofOk && tofNear && millis() - tofNearSince >= 800; }
 
 static void powerTick(uint32_t now) {
   bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
@@ -923,11 +942,11 @@ static void powerTick(uint32_t now) {
   bool any = held || tofHand();
   if (!pwArmed) { if (any) return; pwArmed = true; }
   if (any) {
-    if (!pwHoldStart) { pwHoldStart = now; pwEmptyAt = 0; }
+    if (!pwHoldStart) { pwHoldStart = now; pwEmptyAt = 0; pwByTouch = held; uiEvt("count %s", held ? "touch" : "tof"); }
     pwInputAt = now;
     if (now - pwHoldStart >= powerConfirmS * 1000UL) {
       pwHoldStart = 0;
-      if (pwSel == PW_CANCEL) { powerClose(); return; }
+      if (pwSel == PW_CANCEL) { powerClose("cancel"); return; }
       pwAction = pwSel;
       pwActionAt = now;
       Serial.printf("[power] %s\n", PW_LABEL[pwAction]);
@@ -937,7 +956,7 @@ static void powerTick(uint32_t now) {
     pwEmptyAt = now;
     pwHoldStart = 0;
   }
-  if (!pwHoldStart && now - pwInputAt > PW_IDLE_MS) powerClose();
+  if (!pwHoldStart && now - pwInputAt > PW_IDLE_MS) powerClose("idle");
 }
 
 static void pwCell(int i, int &x, int &y) { x = (i % 2) * 64; y = 16 + (i / 2) * 24; }
@@ -2386,6 +2405,7 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["tls"] = SENTINEL_TLS_SHA256;
   d["loopMs"] = max(loopMaxShown, loopMaxMs);  // responsiveness check, no secrets
   { char b[48]; snprintf(b, sizeof b, "held %lu ms by %s, wait %lu ms", (unsigned long)lockMaxMs, lockMaxTask, (unsigned long)lockWaitMaxMs); d["lock"] = b; }
+  { JsonArray u = d["ui"].to<JsonArray>(); for (int i = 0; i < uiLogN; i++) u.add(uiLog[i]); }
   d["uptime"] = millis() / 1000;
   d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
   d["heap"] = ESP.getFreeHeap();
@@ -3964,7 +3984,7 @@ void loop() {
       // A hand that stays near (gaps under 0.3 s allowed) for handOffSeconds turns a screen that was
       // already on when it arrived off; it must then go away before the sensor can wake the screen again.
       // Readings drop out (no valid range) while a hand is very close, so only two valid far readings
-      // in a row, or a full second without a near one, end the streak.
+      // in a row, or 0.4 s without a near one, end the streak.
       static uint32_t nearSince = 0, lastNear = 0;
       static bool handStartedOn = false, handLatch = false, streak = false;
       static uint8_t farCount = 0;
@@ -3972,7 +3992,8 @@ void loop() {
       if (near) {
         if (!streak) { streak = true; nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
         lastNear = now;
-      } else if (farCount >= 2 || now - lastNear > 1000) streak = false;
+      } else if (farCount >= 2 || now - lastNear > 400) streak = false;  // was 1 s: felt like a hand stayed
+      if (streak && !tofNear) tofNearSince = now;
       tofNear = streak;
       if (handLatch) { if (!streak) handLatch = false; }
       else if (streak && handOffSeconds && handStartedOn && uiMode != UI_POWER && now - nearSince >= handOffSeconds * 1000UL) {
