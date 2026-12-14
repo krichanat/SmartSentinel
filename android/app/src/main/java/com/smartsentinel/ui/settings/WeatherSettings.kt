@@ -23,6 +23,9 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -97,6 +100,57 @@ fun WeatherSection(vm: SentinelViewModel, w: Weather) {
         onDismiss = { picking = false },
         onAuto = { vm.display("wxAuto" to true); picking = false },
     ) { p -> vm.display("wxLat" to p.latitude, "wxLon" to p.longitude, "wxPlace" to p.name); picking = false }
+}
+
+/**
+ * Outdoor PM2.5 on the hub (main page header and its own page): from IQAir (the AirVisual app's data)
+ * when the user saves their own free API key here, else from Open-Meteo. The key goes to the hub only;
+ * the hub never sends it back, it only says whether one is set.
+ */
+@Composable
+fun AirSection(vm: SentinelViewModel, air: com.smartsentinel.data.Air?, iq: com.smartsentinel.data.IqAir) {
+    var editing by rememberSaveable { mutableStateOf(false) }
+    SectionHeader(stringResource(R.string.air_section))
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        HubItem(0, 2, Icons.Filled.Air, stringResource(R.string.air_now),
+            if (air == null) stringResource(R.string.air_none)
+            else stringResource(R.string.air_now_line, "%.0f".format(air.pm25), air.aqi,
+                if (air.source == "iqair") "IQAir" + (if (air.city.isNotEmpty()) " · ${air.city}" else "") else "Open-Meteo")) {}
+        HubItem(1, 2, Icons.Filled.Key, stringResource(R.string.iqair_key),
+            when {
+                !iq.key -> stringResource(R.string.iqair_key_none)
+                iq.error == "bad_key" -> stringResource(R.string.iqair_bad_key)
+                iq.error == "limit" -> stringResource(R.string.iqair_limit)
+                iq.error != null -> stringResource(R.string.iqair_error, iq.error)
+                else -> stringResource(R.string.iqair_key_set)
+            }) { editing = true }
+    }
+    if (editing) {
+        var key by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(stringResource(R.string.iqair_key)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.iqair_key_help))
+                    OutlinedTextField(
+                        value = key, onValueChange = { key = it.trim() }, singleLine = true,
+                        label = { Text(stringResource(R.string.iqair_key_field)) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = key.length >= 10, onClick = { vm.display("iqairKey" to key); editing = false }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                Row {
+                    if (iq.key) TextButton(onClick = { vm.display("iqairKey" to ""); editing = false }) { Text(stringResource(R.string.iqair_remove)) }
+                    TextButton(onClick = { editing = false }) { Text(stringResource(android.R.string.cancel)) }
+                }
+            },
+        )
+    }
 }
 
 /**

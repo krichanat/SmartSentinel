@@ -432,7 +432,7 @@
     <string name="spot_seated">จากเตียงหรือเก้าอี้ พูดเบาลง</string>
     <string name="voice_adc_line">ADC %1$d (%2$d–%3$d) · %4$d/วิ</string>
     <string name="tap_once">แตะ</string>
-    <string name="tap_hint">กดแบบเดียวกับแตะเซนเซอร์แสง แตะกี่ครั้งก็ได้ หรือกดค้าง หน้าปกติ: 1 ครั้ง = หน้าถัดไป, 2 ครั้ง = จอเปิดตลอด, 3 ครั้ง = เมนู ในเมนู: 1 ครั้ง = รายการถัดไป, 2 ครั้ง = เปิดหรือบันทึก, ค้าง = ย้อนกลับ</string>
+    <string name="tap_hint">กดแบบเดียวกับแตะเซนเซอร์แสง แตะกี่ครั้งก็ได้ หรือกดค้าง หน้าปกติ: 1 ครั้ง = หน้าถัดไป, 2 ครั้ง = จอเปิดตลอด, 3 ครั้ง = เมนู ในเมนู: 1 ครั้ง = รายการถัดไป, 2 ครั้ง = เปิดหรือบันทึก, ค้าง = ย้อนกลับ กดค้างในหน้าปกติ = เมนูพลังงาน</string>
     <string name="gh_names_title">ชื่อบนตัวหลัก</string>
     <string name="gh_names_body">จอของตัวหลักแสดงตัวอักษรไทยไม่ได้ ตั้งชื่อให้อุปกรณ์ใช้เฉพาะบนตัวหลักได้ ส่วนชื่อใน Google Home ยังเหมือนเดิม</string>
     <string name="gh_names_in_home">ใน Google Home: %1$s</string>
@@ -457,4 +457,25 @@
     <string name="voice_cmd_list">พูดอะไรได้บ้าง</string>
     <string name="voice_cmd_list_none">ยังไม่มี</string>
     <string name="voice_cmd_more">และอีก %1$d คำสั่ง ตั้งชื่ออุปกรณ์ได้ที่หน้า Google Home</string>
+    <string name="power_menu">เมนูพลังงาน</string>
+    <string name="power_open">กดค้างเพื่อเปิด</string>
+    <string name="power_open_desc">กดค้างที่เซนเซอร์แสง %1$s ในหน้าปกติ</string>
+    <string name="power_open_hint">ต้องกดค้างที่เซนเซอร์แสง (หรือปุ่ม Tap) นานเท่าไหร่ในหน้าปกติ เมนูพลังงานถึงจะเปิด: ปิดเครื่อง, รีสตาร์ท, Suspend, ยกเลิก</string>
+    <string name="power_confirm">กดค้างเพื่อยืนยัน</string>
+    <string name="power_confirm_desc">แตะเพื่อเลื่อน กดค้าง %1$s เพื่อยืนยัน (ยกมือบังเซนเซอร์ระยะก็ได้)</string>
+    <string name="power_confirm_hint">ในเมนูพลังงาน ต้องกดค้างที่เซนเซอร์แสง หรือยกมือบังเซนเซอร์ระยะไว้นานเท่าไหร่ ถึงจะทำรายการที่เลือก ปล่อยก่อนครบคือยกเลิก ปิดเครื่อง: กดปุ่ม BOOT เพื่อเปิด Suspend: แตะเซนเซอร์แสงเพื่อปลุก</string>
+    <string name="page_air">หน้า PM2.5</string>
+    <string name="air_section">คุณภาพอากาศ</string>
+    <string name="air_now">PM2.5 ข้างนอก</string>
+    <string name="air_none">ยังไม่มีค่า ต้องเปิดสภาพอากาศไว้</string>
+    <string name="air_now_line">%1$s µg/m³ · US AQI %2$d · จาก %3$s</string>
+    <string name="iqair_key">คีย์ IQAir</string>
+    <string name="iqair_key_none">ยังไม่ได้ตั้ง PM2.5 จะมาจาก Open-Meteo ใส่คีย์ IQAir ฟรีของเรา เพื่อให้ได้ค่าเดียวกับแอป AirVisual</string>
+    <string name="iqair_key_set">ตั้งแล้ว ตัวหลักใช้ค่าจาก IQAir (AirVisual) ทุก 20 นาที</string>
+    <string name="iqair_bad_key">IQAir บอกว่าคีย์ผิดหรือหมดอายุ ตอนนี้ใช้ Open-Meteo แทน</string>
+    <string name="iqair_limit">ใช้ IQAir ครบโควตาแล้ว ใช้ Open-Meteo ไปก่อนจนกว่าโควตาจะรีเซ็ต</string>
+    <string name="iqair_error">IQAir มีปัญหา (%1$s) ตอนนี้ใช้ Open-Meteo แทน</string>
+    <string name="iqair_key_help">ขอคีย์ Community ได้ฟรี: เข้าสู่ระบบที่ iqair.com เปิด Dashboard แล้วไปที่ API แล้วสร้างคีย์ จากนั้นวางคีย์ที่นี่ คีย์เก็บไว้ที่ตัวหลักเท่านั้น</string>
+    <string name="iqair_key_field">API key</string>
+    <string name="iqair_remove">ลบ</string>
 </resources>

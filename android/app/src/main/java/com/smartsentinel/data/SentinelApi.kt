@@ -128,8 +128,8 @@ class SentinelApi(
     /** The Tap button: [taps] taps (1..7), sent once the gesture is over. */
     suspend fun tap(taps: Int) { call("/api/display", """{"tap":$taps}""") }
 
-    /** The Tap button held: [first] when it starts counting as a hold, then again every 0.5 s. */
-    suspend fun hold(first: Boolean) { call("/api/display", """{"hold":"${if (first) "start" else "repeat"}"}""") }
+    /** The Tap button held: "start" when it starts counting as a hold, "repeat" every 0.5 s, "end" when let go. */
+    suspend fun hold(kind: String) { call("/api/display", """{"hold":"$kind"}""") }
 
     /** Changes OLED settings; see POST /api/display in the hub firmware for the fields. */
     suspend fun setDisplay(fields: JsonObject): HubState =

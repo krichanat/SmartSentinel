@@ -32,6 +32,9 @@
 #include <WiFiClientSecure.h>
 #include <esp_timer.h>
 #include <ArduinoJson.h>
+#include <esp_wifi.h>
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 
 // The microphone (MAX4466 on PIN_MIC). 0 = not fitted: no audio sampling, no wake word or command models
 // (nothing downloaded or loaded), and the light sensor is read with analogRead(). Set to 1 when a working
@@ -337,6 +340,15 @@ static float aqPm25 = NAN;     // µg/m³, this hour
 static int aqAqi = -1;         // US AQI (the API has no Thai AQI; the app grades PM2.5 by Thai PCD levels)
 static uint32_t aqAt = 0;
 static bool aqFresh() { return !isnan(aqPm25) && aqAt && millis() - aqAt < 3 * 3600000UL; }
+// IQAir (the AirVisual app's data): used when the user has saved their own API key (free Community plan,
+// 10,000 calls a month; the hub asks every 20 minutes). Its US AQI is what AirVisual shows; the PM2.5
+// figure is worked back from that AQI when PM2.5 is the main pollutant, else Open-Meteo's is kept.
+static char iqKey[48] = "";          // never sent back out (state only says whether one is set)
+static char aqSource[12] = "";       // "iqair" or "open-meteo"
+static char aqCity[32] = "";         // IQAir's nearest city
+static char iqErr[24] = "";          // last IQAir problem ("bad_key", "limit", "http 500", ...)
+static volatile bool iqRefresh = false;
+static bool tofNear = false;         // a hand is in front of the distance sensor (same streak rule as the screen)
 
 // OLED burn-in guard: the picture drifts by one pixel every 2 minutes (the AOD has its own, larger drift).
 static bool pixelShift = true;
@@ -590,7 +602,17 @@ static void matterShowCode();
 // Pages: 1 tap = next page, 2 = always-on display, 3 = settings.
 // Settings list: 1 tap = next item (wraps), 2 = toggle / edit the item, hold = back to the pages.
 // Editing a value: 1 tap = next preset (wraps), 2 taps = save, hold = cancel. The same presets as the app.
-enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR };
+enum UiMode { UI_PAGES, UI_MENU, UI_EDIT, UI_DEVASK, UI_DEV, UI_QR, UI_POWER };
+
+// Power menu (see "Power menu" further down). Holding the light sensor (or the app's Tap button) on a page
+// for powerHoldS seconds opens it; holding for powerConfirmS seconds there runs the selected item.
+static uint8_t powerHoldS = 3, powerConfirmS = 3;  // 1..10, saved as "pw_hold" / "pw_conf"
+static uint32_t holdBeganAt = 0;                   // start of the current hold, 0 = none
+static volatile uint32_t appHoldAt = 0;            // last hold message from the app, 0 = released
+static bool lightHeld = false;                     // a finger is on the light sensor, counted as a hold
+static bool lightMute = false;                     // ignore the sensor until the finger is lifted (after suspend)
+static bool bootIgnore = false;                    // ignore BOOT until it is let go (it just woke the hub)
+static void powerTap();
 
 static UiMode uiMode = UI_PAGES;
 static int menuIndex = 0;
@@ -735,6 +757,7 @@ static void onTaps(int n) {
   if (screenAsleep()) { wakeScreen(); return; }  // the first touch only wakes the screen
   wakeScreen();                                  // restarts the sleep countdown
   Serial.printf("[tap] %d (mode %d)\n", n, uiMode);
+  if (uiMode == UI_POWER) { if (n == 1) powerTap(); return; }  // 1 tap: frame to the next item
   if (n == 7) { if (uiMode == UI_EDIT) menuSave(menuIndex); uiMode = UI_DEVASK; return; }  // developer mode?
   if (n > 3) return;                                                                     // 4-6 taps: nothing
   if (uiMode == UI_DEVASK) { uiMode = n == 2 ? UI_DEV : UI_PAGES; pageAt = millis(); return; }
@@ -764,6 +787,7 @@ static void onHold(bool first) {
   uiDirty = true;
   if (screenAsleep()) { if (first) wakeScreen(); return; }
   wakeScreen();
+  if (first) holdBeganAt = millis() - 700;  // a hold is reported 0.7 s after the finger went down
   if (uiMode == UI_EDIT) { if (first) { menuSet(menuIndex, editBefore); uiMode = UI_MENU; } }  // hold = cancel
   else if ((uiMode == UI_MENU || uiMode == UI_DEV || uiMode == UI_DEVASK || uiMode == UI_QR) && first) menuExit();
 }
@@ -831,8 +855,220 @@ static void drawHint(const char *t) {
   oled.drawStr((128 - oled.getStrWidth(t)) / 2, 63, t);
 }
 
+static void drawPower();
+
+// ---- Power menu -------------------------------------------------------------------------------------
+// Four items in a 2 x 2 grid: Off, Restart, Suspend, Cancel. One tap moves the frame to the next item
+// (sliding there with the standard easing); holding the light sensor, the app's Tap button or a hand over
+// the ToF sensor fills the framed item from left to right over powerConfirmS seconds, and when it is full
+// the item runs. Letting go earlier empties it again. Nothing for 10 s closes the menu.
+//   Off     = deep sleep; the BOOT button turns the hub on again (a normal start).
+//   Restart = ESP.restart().
+//   Suspend = light sleep with Wi-Fi off; touching the light sensor (or BOOT) wakes it where it was.
+static float easeStandard(float x);
+enum { PW_OFF, PW_RESTART, PW_SUSPEND, PW_CANCEL, PW_N };
+#define PW_MOVE_MS 300     // frame slide
+#define PW_OPEN_MS 250     // items rise into place
+#define PW_EMPTY_MS 250    // fill drains after letting go
+#define PW_ACTION_MS 1400  // goodbye animation before the action runs
+#define PW_IDLE_MS 10000
+static const char *const PW_LABEL[PW_N] = {"Off", "Restart", "Suspend", "Cancel"};
+static const uint8_t PW_ICON[PW_N][8] = {  // 8 x 8 XBM
+  {0x08, 0x2A, 0x49, 0x49, 0x41, 0x41, 0x22, 0x1C},  // power
+  {0x5C, 0x62, 0x71, 0x01, 0x01, 0x41, 0x22, 0x1C},  // circular arrow
+  {0x1C, 0x06, 0x03, 0x03, 0x03, 0x43, 0x66, 0x3C},  // moon
+  {0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81},  // cross
+};
+static int8_t pwSel = 0, pwFrom = 0, pwAction = -1;
+static volatile int8_t pwDo = -1;  // the action for loop() to run, outside the state lock
+static uint32_t pwOpenAt = 0, pwMoveAt = 0, pwInputAt = 0, pwHoldStart = 0, pwEmptyAt = 0, pwActionAt = 0;
+static float pwEmptyFrom = 0;
+static bool pwArmed = false;  // everything was let go since the menu opened (that hold must not confirm)
+
+static void powerOpen() {
+  uint32_t now = millis();
+  uiMode = UI_POWER;
+  pwSel = pwFrom = PW_OFF;
+  pwOpenAt = pwInputAt = now;
+  pwMoveAt = now - PW_MOVE_MS;
+  pwHoldStart = pwEmptyAt = 0;
+  pwArmed = false;
+  pwAction = -1;
+  wakeSrc = "power";
+  uiDirty = true;
+}
+
+static void powerClose() { uiMode = UI_PAGES; pageAt = millis(); uiDirty = true; }
+
+static void powerTap() {
+  if (pwAction >= 0 || pwHoldStart) return;
+  pwFrom = pwSel;
+  pwSel = (pwSel + 1) % PW_N;
+  pwMoveAt = pwInputAt = millis();
+}
+
+static bool tofHand() { return tofOk && tofNear; }
+
+static void powerTick(uint32_t now) {
+  bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
+  if (!held) holdBeganAt = 0;
+  if (uiMode == UI_PAGES) {
+    if (held && holdBeganAt && screenOn && !screenAsleep() && !pairingActive() && staConfigured &&
+        now - holdBeganAt >= powerHoldS * 1000UL) powerOpen();
+    return;
+  }
+  if (uiMode != UI_POWER) return;
+  screenWakeAt = now;  // the screen stays on while the menu is up
+  if (pwAction >= 0) { if (now - pwActionAt >= PW_ACTION_MS && pwDo < 0) pwDo = pwAction; return; }
+  bool any = held || tofHand();
+  if (!pwArmed) { if (any) return; pwArmed = true; }
+  if (any) {
+    if (!pwHoldStart) { pwHoldStart = now; pwEmptyAt = 0; }
+    pwInputAt = now;
+    if (now - pwHoldStart >= powerConfirmS * 1000UL) {
+      pwHoldStart = 0;
+      if (pwSel == PW_CANCEL) { powerClose(); return; }
+      pwAction = pwSel;
+      pwActionAt = now;
+      Serial.printf("[power] %s\n", PW_LABEL[pwAction]);
+    }
+  } else if (pwHoldStart) {
+    pwEmptyFrom = min(1.0f, (now - pwHoldStart) / (powerConfirmS * 1000.0f));
+    pwEmptyAt = now;
+    pwHoldStart = 0;
+  }
+  if (!pwHoldStart && now - pwInputAt > PW_IDLE_MS) powerClose();
+}
+
+static void pwCell(int i, int &x, int &y) { x = (i % 2) * 64; y = 16 + (i / 2) * 24; }
+
+// The goodbye screen: Off = a disc that shrinks away, Restart = a dot running round a ring of dots,
+// Suspend = a full disc that a shadow turns into a crescent. Then the screen goes dark.
+static void drawPowerAction(uint32_t now) {
+  float t = min(1.0f, (now - pwActionAt) / float(PW_ACTION_MS - 200));
+  float e = easeStandard(t);
+  const int cx = 64, cy = 22;
+  if (pwAction == PW_OFF) {
+    int r = lroundf(14 * (1 - e));
+    oled.drawCircle(cx, cy, 15);
+    if (r > 0) oled.drawDisc(cx, cy, r);
+  } else if (pwAction == PW_RESTART) {
+    float a0 = e * 2 * PI * 1.5f - PI / 2;
+    for (int k = 0; k < 8; k++) {
+      float a = k * PI / 4;
+      oled.drawCircle(cx + lroundf(13 * cosf(a)), cy + lroundf(13 * sinf(a)), 1);
+    }
+    oled.drawDisc(cx + lroundf(13 * cosf(a0)), cy + lroundf(13 * sinf(a0)), 3);
+  } else {
+    oled.drawDisc(cx, cy, 13);
+    oled.setDrawColor(0);
+    oled.drawDisc(cx + lroundf(28 - 21 * e), cy - lroundf(6 * e), 12);
+    oled.setDrawColor(1);
+  }
+  const char *title = pwAction == PW_OFF ? "Turning off" : pwAction == PW_RESTART ? "Restarting" : "Suspending";
+  const char *sub = pwAction == PW_OFF ? "Press BOOT to turn on" : pwAction == PW_RESTART ? "Back in a few seconds" : "Touch sensor to wake";
+  oled.setFont(u8g2_font_6x12_tr);
+  oled.drawStr((128 - oled.getStrWidth(title)) / 2, 51, title);
+  oled.setFont(u8g2_font_5x8_tr);
+  oled.drawStr((128 - oled.getStrWidth(sub)) / 2, 63, sub);
+}
+
+static void drawPower() {
+  uint32_t now = millis();
+  oled.clearBuffer();
+  if (pwAction >= 0) { drawPowerAction(now); oledShow(); return; }
+  float fill = 0;  // how full the framed item is
+  if (pwHoldStart) fill = min(1.0f, (now - pwHoldStart) / (powerConfirmS * 1000.0f));
+  else if (pwEmptyAt) {
+    float t = (now - pwEmptyAt) / float(PW_EMPTY_MS);
+    if (t >= 1) pwEmptyAt = 0; else fill = pwEmptyFrom * (1 - easeStandard(t));
+  }
+  oled.setFont(u8g2_font_6x12_tr);
+  oled.drawStr(1, 10, "Power");
+  oled.drawHLine(0, 13, 128);
+  char r[24];
+  if (pwHoldStart) snprintf(r, sizeof r, "%s in %d", pwSel == PW_CANCEL ? "Close" : PW_LABEL[pwSel],
+                            (int)ceilf(powerConfirmS * (1 - fill) - 0.001f));
+  else strlcpy(r, "tap=next hold=OK", sizeof r);
+  oled.setFont(u8g2_font_5x8_tr);
+  oled.drawStr(127 - oled.getStrWidth(r), 9, r);
+  // Opening: the items rise 12 px into place. Moving: the frame slides from the old cell to the new one.
+  int dy = lroundf(12 * (1 - easeStandard((now - pwOpenAt) / float(PW_OPEN_MS))));
+  float m = easeStandard((now - pwMoveAt) / float(PW_MOVE_MS));
+  int x0, y0, x1, y1;
+  pwCell(pwFrom, x0, y0);
+  pwCell(pwSel, x1, y1);
+  int fx = lroundf(x0 + (x1 - x0) * m) + 1, fy = lroundf(y0 + (y1 - y0) * m) + dy;
+  int fw = 62, fh = 22;
+  int w = lroundf(fw * fill);
+  if (w >= 7) oled.drawRBox(fx, fy, w, fh, 3);
+  else if (w > 0) oled.drawBox(fx, fy + 3, w, fh - 6);
+  oled.drawRFrame(fx, fy, fw, fh, 3);
+  // Icons and labels in XOR, so the filled part shows them inverted.
+  oled.setDrawColor(2);
+  oled.setFontMode(1);
+  oled.setBitmapMode(1);
+  oled.setFont(u8g2_font_6x10_tr);
+  for (int i = 0; i < PW_N; i++) {
+    int x, y;
+    pwCell(i, x, y);
+    oled.drawXBMP(x + 6, y + dy + 7, 8, 8, PW_ICON[i]);
+    oled.drawStr(x + 18, y + dy + 15, PW_LABEL[i]);
+  }
+  oled.setDrawColor(1);
+  oled.setFontMode(0);
+  oled.setBitmapMode(0);
+  oledShow();
+}
+
+static void powerRun(int a) {
+  if (a == PW_RESTART) { delay(50); ESP.restart(); }
+  oledPower(1);
+  rgbLedWrite(PIN_RGB_LED, 0, 0, 0);
+  if (a == PW_OFF) {
+    while (digitalRead(PIN_BOOT) == LOW) delay(10);  // a press now would wake it at once
+    rtc_gpio_pullup_en(GPIO_NUM_0);
+    rtc_gpio_pulldown_dis(GPIO_NUM_0);
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);  // BOOT pulls GPIO0 low
+    esp_deep_sleep_start();                         // does not return: waking is a fresh start
+  }
+  // Suspend: light sleep in 150 ms steps; after each, one light reading. Two in a row far from the room
+  // level (the same rule as a touch) wake it; so does BOOT. Wi-Fi is off meanwhile.
+  float base = lightAvg > 0 ? lightAvg : analogRead(PIN_LIGHT);
+  esp_wifi_stop();
+  gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  int n = 0;
+  bool byBoot = false;
+  for (;;) {
+    esp_sleep_enable_timer_wakeup(150 * 1000);
+    esp_light_sleep_start();
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) { byBoot = true; break; }
+    int raw = analogRead(PIN_LIGHT);
+    if (fabsf(raw - base) > max(base * 0.5f, 250.0f)) { if (++n >= 2) break; }
+    else { n = 0; base = base * 0.97f + raw * 0.03f; }
+    vTaskDelay(1);  // let the idle tasks run (watchdog)
+  }
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  gpio_wakeup_disable(GPIO_NUM_0);
+  esp_wifi_start();
+  esp_wifi_connect();
+  Guard g;
+  lightAvg = base;
+  lightMute = !byBoot;  // the waking finger is still on the sensor
+  bootIgnore = byBoot;
+  holdBeganAt = 0;
+  uiMode = UI_PAGES;
+  pageAt = millis();
+  oledPower(0);
+  wakeSrc = "suspend";
+  wakeScreen();
+  uiDirty = true;
+}
+
 static void drawMenu() {
   char v[16];
+  if (uiMode == UI_POWER) { drawPower(); return; }
   if (uiMode == UI_DEVASK || uiMode == UI_DEV) { drawDev(); return; }
   if (uiMode == UI_QR) { drawMatterCode(); return; }
   oled.clearBuffer();
@@ -1059,7 +1295,7 @@ static void upstreamLoop(void *) {
 // ---------- OLED ----------
 
 
-static int pageCount() { return ghomeCount ? 4 : 3; }
+static int pageCount() { return ghomeCount ? 5 : 4; }  // main, weather, PM2.5, network, Google Home
 
 // Page change: the old page slides out to the left as the new one comes in from the right
 // (the standard easing curve, 300 ms). lastFrame is what the panel shows now.
@@ -1155,6 +1391,67 @@ static void drawHeader(const char *title);
 
 // Weather page: now (big icon, temperature, condition, today's high/low, humidity) and the forecast
 // in 3, 6, 9 and 12 hours (icon, temperature, humidity) in four columns.
+// US AQI <-> PM2.5 (µg/m³, 24 h), EPA breakpoints as revised in 2024.
+static const float AQ_C[] = {0, 9.0f, 35.4f, 55.4f, 125.4f, 225.4f, 325.4f};
+static const int AQ_I[] = {0, 50, 100, 150, 200, 300, 500};
+// US AQI category 0..5, and the words for it on the hub's screen.
+static int aqLevel(int aqi) { return aqi <= 50 ? 0 : aqi <= 100 ? 1 : aqi <= 150 ? 2 : aqi <= 200 ? 3 : aqi <= 300 ? 4 : 5; }
+static const char *const AQ_NAME[6] = {"Good", "Moderate", "Unhealthy", "Unhealthy", "Very unhealthy", "Hazardous"};
+static const char *const AQ_SHORT[6] = {"Good", "Moderate", "Sensitive", "Unhealthy", "Very bad", "Hazardous"};
+static const char *const AQ_ADVICE[6] = {"Air is clean", "OK for most", "for sensitive", "Wear a mask", "Stay indoors", "Stay indoors"};
+
+// PM2.5 page: the number large on the left, the level and what to do on the right, the US AQI scale
+// (six equal parts, one per level, like AirVisual) with a marker and filled up to the reading, and the
+// source and age at the bottom.
+static void drawAirPage() {
+  drawHeader("PM2.5 ug/m3");
+  char s[24];
+  if (!aqFresh()) {
+    oled.setFont(u8g2_font_6x12_tr);
+    const char *t = wxOn ? "Waiting for data" : "Weather is off";
+    oled.drawStr((128 - oled.getStrWidth(t)) / 2, 38, t);
+    oled.setFont(u8g2_font_5x8_tr);
+    t = wxOn ? "Needs the internet" : "Turn it on in the app";
+    oled.drawStr((128 - oled.getStrWidth(t)) / 2, 52, t);
+    return;
+  }
+  int aqi = aqAqi, lv = aqLevel(max(aqi, 0));
+  snprintf(s, sizeof(s), "%.0f", aqPm25);
+  oled.setFont(u8g2_font_logisoso22_tn);
+  oled.drawStr(0, 41, s);
+  // level: the largest font that fits right of the number
+  int left = oled.getStrWidth(s) + 6;
+  const char *name = AQ_NAME[lv];
+  const uint8_t *fonts[3] = {u8g2_font_7x13B_tr, u8g2_font_6x12_tr, u8g2_font_5x8_tr};
+  for (int f = 0; f < 3; f++) { oled.setFont(fonts[f]); if (oled.getStrWidth(name) <= 128 - left || f == 2) break; }
+  oled.drawStr(128 - oled.getStrWidth(name), 28, name);
+  oled.setFont(u8g2_font_5x8_tr);
+  oled.drawStr(128 - oled.getStrWidth(AQ_ADVICE[lv]), 39, AQ_ADVICE[lv]);
+  // scale: 6 parts of 20 px with 1 px gaps, x 1..126
+  const int bx = 1, bw = 20, gap = 1, by = 48, bh = 5;
+  int pos;  // marker x
+  {
+    int k = min(lv, 5);
+    int lo = k == 0 ? 0 : AQ_I[k] + 1, hi = AQ_I[k + 1];
+    float f = constrain((aqi - lo) / float(max(hi - lo, 1)), 0.0f, 1.0f);
+    pos = bx + k * (bw + gap) + lroundf(f * (bw - 1));
+  }
+  for (int k = 0; k < 6; k++) {
+    int x = bx + k * (bw + gap);
+    oled.drawFrame(x, by, bw, bh);
+    int fill = min(bw, max(0, pos - x + 1));
+    if (fill > 0) oled.drawBox(x, by, fill, bh);
+  }
+  oled.drawTriangle(pos - 3, by - 5, pos + 3, by - 5, pos, by - 2);  // marker above the scale
+  // bottom: source + age, AQI
+  uint32_t mins = (millis() - aqAt) / 60000;
+  const char *src = !strcmp(aqSource, "iqair") ? "IQAir" : "Open-Meteo";
+  if (mins < 1) snprintf(s, sizeof(s), "%s now", src); else snprintf(s, sizeof(s), "%s %lum ago", src, (unsigned long)mins);
+  oled.drawStr(0, 63, s);
+  snprintf(s, sizeof(s), "AQI %d", aqi);
+  oled.drawStr(128 - oled.getStrWidth(s), 63, s);
+}
+
 static void drawWeatherPage() {
   bool ascii = true;
   for (const char *c = wxPlace; *c; c++) if ((uint8_t)*c > 126) ascii = false;
@@ -1214,7 +1511,18 @@ static void drawWeatherPage() {
 // Main page: clock in the middle, temperature bottom-left, weather bottom-middle, humidity bottom-right.
 static void mainContent(uint8_t parts) {
   char s[16];
-  if (parts & M_HEAD) drawHeader("Smart Sentinel");
+  if (parts & M_HEAD) {
+    if (aqFresh() && aqAqi >= 0) {  // outdoor PM2.5 and its level in place of the name
+      char t[16];
+      snprintf(t, sizeof(t), "PM2.5 %.0f", aqPm25);
+      drawHeader(t);
+      oled.setFont(u8g2_font_6x12_tr);
+      int x = oled.getStrWidth(t) + 5;
+      oled.setFont(u8g2_font_5x8_tr);
+      const char *lv = AQ_SHORT[aqLevel(aqAqi)];
+      if (x + oled.getStrWidth(lv) <= 88) oled.drawStr(x, 9, lv);
+    } else drawHeader("Smart Sentinel");
+  }
   if (parts & M_CLOCK) {
     // HH:MM slides left as ":SS" slides in from the right and dissolves in (and back out).
     char hm[8] = "--:--", sec[6] = ":--";
@@ -1835,7 +2143,10 @@ static void drawOled() {
       case 1:
         drawWeatherPage();
         break;
-      case 2: {
+      case 2:
+        drawAirPage();
+        break;
+      case 3: {
         drawHeader("Network");
         oled.setFont(u8g2_font_5x8_tr);
         if (WiFi.status() == WL_CONNECTED) {
@@ -2023,6 +2334,7 @@ static void fillState(JsonDocument &d) {
   JsonObject disp = d["display"].to<JsonObject>();
   disp["pageSeconds"] = pageSeconds; disp["page"] = page;
   disp["on"] = screenOn; disp["sleepSeconds"] = sleepSeconds; disp["wakeMm"] = wakeMm; disp["handOffSeconds"] = handOffSeconds; disp["seconds"] = showSeconds; disp["wakeToMain"] = wakeToMain; disp["pixelShift"] = pixelShift;
+  disp["powerHold"] = powerHoldS; disp["powerConfirm"] = powerConfirmS;
   disp["tofFrom"] = tofFrom; disp["tofTo"] = tofTo; disp["loopMs"] = max(loopMaxShown, loopMaxMs);
   JsonArray wl = disp["wakeLog"].to<JsonArray>();
   for (int i = 0; i < wakeLogN; i++) { JsonObject e = wl.add<JsonObject>(); e["at"] = wakeLog[i].at; e["what"] = wakeLog[i].what; }
@@ -2039,7 +2351,13 @@ static void fillState(JsonDocument &d) {
     wx["temp"] = wxTemp; wx["code"] = wxCode; wx["day"] = wxDay; wx["age"] = (millis() - wxAt) / 1000;
     wx["rh"] = wxRh; wx["hi"] = wxHi; wx["lo"] = wxLo;
   }
-  if (aqFresh()) { JsonObject a = d["air"].to<JsonObject>(); a["pm25"] = aqPm25; a["aqi"] = aqAqi; a["age"] = (millis() - aqAt) / 1000; }
+  if (aqFresh()) {
+    JsonObject a = d["air"].to<JsonObject>();
+    a["pm25"] = aqPm25; a["aqi"] = aqAqi; a["age"] = (millis() - aqAt) / 1000;
+    a["source"] = aqSource;
+    if (aqCity[0]) a["city"] = aqCity;
+  }
+  { JsonObject iq = d["iqair"].to<JsonObject>(); iq["key"] = iqKey[0] != 0; if (iqErr[0]) iq["error"] = iqErr; }
   JsonObject mt = d["matter"].to<JsonObject>();
   mt["running"] = matterUp;
   if (matterUp) {
@@ -2559,7 +2877,13 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   // 0.5 s) and sends the result, so Wi-Fi delays cannot change it: {tap: 1..7} or {hold: "start"|"repeat"}.
   bool gesture = false;
   if (!in["tap"].isNull()) { Guard g; wakeSrc = "app"; onTaps(constrain(in["tap"].as<int>(), 1, 7)); gesture = true; }
-  if (!in["hold"].isNull()) { Guard g; wakeSrc = "app"; onHold(strcmp(in["hold"] | "", "repeat") != 0); gesture = true; }
+  if (!in["hold"].isNull()) {
+    Guard g;
+    const char *h = in["hold"] | "";
+    if (!strcmp(h, "end")) appHoldAt = 0;  // the app's button was let go
+    else { wakeSrc = "app"; appHoldAt = millis() | 1; onHold(strcmp(h, "repeat") != 0); }
+    gesture = true;
+  }
   if (gesture && in.size() == 1) {  // a gesture alone gets a short reply: the app does not need the state
     JsonDocument d(&psJson);
     d["ok"] = true;
@@ -2567,6 +2891,8 @@ static esp_err_t displayHandler(httpd_req_t *req) {
   }
   {
     Guard g;
+    if (!in["powerHold"].isNull()) { powerHoldS = constrain(in["powerHold"].as<int>(), 1, 10); prefs.putUChar("pw_hold", powerHoldS); }
+    if (!in["powerConfirm"].isNull()) { powerConfirmS = constrain(in["powerConfirm"].as<int>(), 1, 10); prefs.putUChar("pw_conf", powerConfirmS); }
     if (!in["sleepSeconds"].isNull()) { sleepSeconds = constrain(in["sleepSeconds"].as<int>(), 0, 3600); prefs.putUShort("sleep_s", sleepSeconds); screenWakeAt = millis(); }
     if (!in["tofFrom"].isNull()) { tofFrom = constrain(in["tofFrom"].as<int>(), 0, 1439); prefs.putUShort("tof_from", tofFrom); }
     if (!in["tofTo"].isNull()) { tofTo = constrain(in["tofTo"].as<int>(), 0, 1439); prefs.putUShort("tof_to", tofTo); }
@@ -2586,6 +2912,15 @@ static esp_err_t displayHandler(httpd_req_t *req) {
       wxTemp = NAN; wxRefresh = true;
     }
     if (in["wxRefresh"] | false) wxRefresh = true;
+    if (!in["iqairKey"].isNull()) {  // "" removes it
+      const char *k = in["iqairKey"] | "";
+      size_t n = 0;
+      for (const char *c = k; *c && n < sizeof(iqKey) - 1; c++) if (isalnum((uint8_t)*c) || *c == '-') iqKey[n++] = *c;
+      iqKey[n] = 0;
+      prefs.putString("iq_key", iqKey);
+      iqErr[0] = 0;
+      iqRefresh = true;
+    }
     if (!in["handOffSeconds"].isNull()) { handOffSeconds = constrain(in["handOffSeconds"].as<int>(), 0, 30); prefs.putUChar("hand_s", handOffSeconds); }
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
@@ -2829,13 +3164,59 @@ static void serialCommand(String line) {
 // ---------- weather task ----------
 // Every 15 minutes (or when the settings change): the place from ip-api.com when automatic, then the
 // current weather from Open-Meteo. Runs in its own task so a slow network never stalls the screen.
+static float pmFromAqi(int aqi) {
+  for (int i = 1; i < 7; i++)
+    if (aqi <= AQ_I[i]) {
+      float lo = i == 1 ? 0 : AQ_C[i - 1] + 0.1f;
+      int ilo = i == 1 ? 0 : AQ_I[i - 1] + 1;
+      return lo + (aqi - ilo) * (AQ_C[i] - lo) / float(AQ_I[i] - ilo);
+    }
+  return AQ_C[6];
+}
+
+// IQAir's nearest city to the weather place. Needs the user's key; failures keep the Open-Meteo values.
+static void iqairFetch(float lat, float lon) {
+  char key[sizeof(iqKey)];
+  { Guard g; strlcpy(key, iqKey, sizeof(key)); }
+  if (!key[0]) return;
+  char url[200];
+  snprintf(url, sizeof(url), "https://api.airvisual.com/v2/nearest_city?lat=%.4f&lon=%.4f&key=%s", lat, lon, key);
+  WiFiClientSecure tls;
+  tls.setInsecure();  // public, read-only data
+  HTTPClient http;
+  http.setTimeout(8000);
+  int code = http.begin(tls, url) ? http.GET() : -1;
+  JsonDocument j(&psJson);
+  bool parsed = code > 0 && !deserializeJson(j, http.getString());
+  http.end();
+  Guard g;
+  if (code == 200 && parsed && j["status"] == "success" && !j["data"]["current"]["pollution"]["aqius"].isNull()) {
+    JsonObject p = j["data"]["current"]["pollution"];
+    aqAqi = p["aqius"] | -1;
+    if (!strcmp(p["mainus"] | "", "p2") || isnan(aqPm25)) aqPm25 = pmFromAqi(aqAqi);
+    aqAt = millis();
+    strlcpy(aqSource, "iqair", sizeof(aqSource));
+    strlcpy(aqCity, j["data"]["city"] | "", sizeof(aqCity));
+    iqErr[0] = 0;
+    Serial.printf("[iqair] %s AQI %d (%s)\n", aqCity, aqAqi, p["mainus"] | "?");
+  } else {
+    const char *msg = parsed ? (j["data"]["message"] | "") : "";
+    if (!strcmp(msg, "incorrect_api_key") || !strcmp(msg, "api_key_expired") || !strcmp(msg, "permission_denied")) strlcpy(iqErr, "bad_key", sizeof(iqErr));
+    else if (!strcmp(msg, "call_limit_reached") || !strcmp(msg, "too_many_requests") || code == 429) strlcpy(iqErr, "limit", sizeof(iqErr));
+    else if (msg[0]) strlcpy(iqErr, msg, sizeof(iqErr));
+    else snprintf(iqErr, sizeof(iqErr), "http %d", code);
+    Serial.printf("[iqair] failed: %s\n", iqErr);
+  }
+}
+
 static void weatherTask(void *) {
   uint32_t last = 0;
   bool have = false;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     if (!wxOn || WiFi.status() != WL_CONNECTED) continue;
-    bool due = wxRefresh || !last || millis() - last > (have ? 15 * 60000UL : 60000UL);
+    bool due = wxRefresh || iqRefresh || !last || millis() - last > (have ? 20 * 60000UL : 60000UL);
+    iqRefresh = false;
     if (!due) continue;
     wxRefresh = false;
     last = millis();
@@ -2910,12 +3291,15 @@ static void weatherTask(void *) {
         aqPm25 = j["current"]["pm2_5"] | NAN;
         aqAqi = j["current"]["us_aqi"] | -1;
         aqAt = millis();
+        strlcpy(aqSource, "open-meteo", sizeof(aqSource));
+        aqCity[0] = 0;
         Serial.printf("[aq] PM2.5 %.1f AQI %d\n", aqPm25, aqAqi);
       }
     } else {
       Serial.printf("[aq] HTTP %d\n", code);
     }
     aq.end();
+    iqairFetch(lat, lon);
   }
 }
 
@@ -3408,6 +3792,8 @@ void setup() {
   thr.light = prefs.getBool("t_light", thr.light);
   pageSeconds = prefs.getUShort("page_s", pageSeconds);
   sleepSeconds = prefs.getUShort("sleep_s", sleepSeconds);
+  powerHoldS = constrain(prefs.getUChar("pw_hold", powerHoldS), 1, 10);
+  powerConfirmS = constrain(prefs.getUChar("pw_conf", powerConfirmS), 1, 10);
   wakeMm = prefs.getUShort("wake_mm", wakeMm);
   handOffSeconds = prefs.getUChar("hand_s", handOffSeconds);
   showSeconds = prefs.getBool("secs", showSeconds);
@@ -3416,6 +3802,7 @@ void setup() {
   tofFrom = prefs.getUShort("tof_from", tofFrom);
   tofTo = prefs.getUShort("tof_to", tofTo);
   wxOn = prefs.getBool("wx_on", wxOn);
+  strlcpy(iqKey, prefs.getString("iq_key", "").c_str(), sizeof(iqKey));
   wxAuto = prefs.getBool("wx_auto", wxAuto);
   if (!wxAuto) {
     wxLat = prefs.getFloat("wx_lat", NAN); wxLon = prefs.getFloat("wx_lon", NAN);
@@ -3442,7 +3829,9 @@ void setup() {
   // Frame buffers: PSRAM when the module has it, otherwise internal RAM.
   for (auto &f : frames) f.data = (uint8_t *)(psramFound() ? ps_malloc(FRAME_MAX) : malloc(FRAME_MAX));
 
+  rtc_gpio_deinit(GPIO_NUM_0);  // "Off" left GPIO0 as an RTC pin (wake-up source); make it a normal GPIO again
   pinMode(PIN_BOOT, INPUT_PULLUP);
+  bootIgnore = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0;  // BOOT turned the hub back on
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.beginTransmission(0x3C);
   oledOk = Wire.endTransmission() == 0;
@@ -3526,7 +3915,8 @@ void loop() {
 
   // BOOT: a short press shows the next screen page; holding it for one second shows a pairing code.
   static bool bootLong = false;
-  if (digitalRead(PIN_BOOT) == LOW) {
+  if (bootIgnore) { if (digitalRead(PIN_BOOT) == HIGH) bootIgnore = false; }
+  else if (digitalRead(PIN_BOOT) == LOW) {
     if (!bootDown) { bootDown = now; bootLong = false; }
     else if (!bootLong && now - bootDown > 1000) { bootLong = true; if (!pairingActive()) startPairing(); }
   } else {
@@ -3583,8 +3973,9 @@ void loop() {
         if (!streak) { streak = true; nearSince = now; handStartedOn = screenOn && !screenAsleep(); }
         lastNear = now;
       } else if (farCount >= 2 || now - lastNear > 1000) streak = false;
+      tofNear = streak;
       if (handLatch) { if (!streak) handLatch = false; }
-      else if (streak && handOffSeconds && handStartedOn && now - nearSince >= handOffSeconds * 1000UL) {
+      else if (streak && handOffSeconds && handStartedOn && uiMode != UI_POWER && now - nearSince >= handOffSeconds * 1000UL) {
         handLatch = true;
         Serial.println("[tof] hand held: screen off");
         goAod();
@@ -3672,7 +4063,11 @@ void loop() {
     Guard g;
     if (lightAvg < 0) lightAvg = raw;
     bool c = fabsf(raw - lightAvg) > max(lightAvg * 0.5f, 250.0f);
-    uint32_t rebase = uiMode == UI_EDIT ? 60000 : 3000;
+    if (lightMute && c) { lightHeld = false; }  // the finger that woke the hub from suspend: not a gesture
+    else {
+    lightMute = false;
+    // A hold must outlast the power menu's timings before it counts as a room-light change.
+    uint32_t rebase = uiMode == UI_EDIT ? 60000 : max(3000UL, (max(powerHoldS, powerConfirmS) + 2) * 1000UL);
     if (c && !covered) { covered = true; coverStart = now; holdFired = false; }
     else if (!c && covered) {
       covered = false;
@@ -3686,7 +4081,11 @@ void loop() {
     }
     if (!covered) lightAvg = lightAvg * 0.97f + raw * 0.03f;
     if (tapCount && !covered && (tapCount >= 7 || now - lastRelease > 350)) { wakeSrc = "light"; snprintf(wakeDetail, sizeof(wakeDetail), "x%d avg%d", tapCount, (int)lightAvg); onTaps(min((int)tapCount, 7)); tapCount = 0; }
+    lightHeld = covered && holdFired;
+    }
   }
+  { Guard g; powerTick(now); }
+  if (pwDo >= 0) { int a = pwDo; pwDo = -1; powerRun(a); }  // outside the lock: it may sleep
   if (now - lastBright >= 15) {
     lastBright = now;
     Guard g;
@@ -3728,7 +4127,7 @@ void loop() {
 
   static uint32_t lastMorph = 0;
   if (morphDir && millis() - lastMorph >= 15) { lastMorph = millis(); Guard g; if (morphDir) morphStep(); }
-  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
+  if (uiDirty || now - lastOled > (secAnimating() || sliding || voiceUi != VU_NONE || uiMode == UI_POWER ? 20u : 250u)) { uiDirty = false; lastOled = now; drawOled(); }
 
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();

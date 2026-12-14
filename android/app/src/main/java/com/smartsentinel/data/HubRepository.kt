@@ -289,7 +289,7 @@ class HubRepository(
 
     /** The Tap button's gestures; see SentinelApi.tap and hold. */
     suspend fun tap(taps: Int): String? = if (settings.value.demo) null else act { it.tap(taps); null }
-    suspend fun hold(first: Boolean): String? = if (settings.value.demo) null else act { it.hold(first); null }
+    suspend fun hold(kind: String): String? = if (settings.value.demo) null else act { it.hold(kind); null }
 
     suspend fun setVoice(fields: JsonObject): String? {
         if (settings.value.demo) {

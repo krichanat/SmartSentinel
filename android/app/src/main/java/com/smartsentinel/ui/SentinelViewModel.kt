@@ -41,8 +41,9 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             for (g in ch) when {
                 g > 0 -> repo.tap(g)
-                g == HOLD_START -> repo.hold(true)
-                else -> repo.hold(false)
+                g == HOLD_START -> repo.hold("start")
+                g == HOLD_END -> repo.hold("end")
+                else -> repo.hold("repeat")
             }
         }
     }
@@ -50,6 +51,8 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     fun tap(n: Int) { gestures.trySend(n) }
     /** The Tap button held: [first] when it becomes a hold, then every 0.5 s. */
     fun hold(first: Boolean) { gestures.trySend(if (first) HOLD_START else HOLD_REPEAT) }
+    /** The Tap button let go after a hold. */
+    fun holdEnd() { gestures.trySend(HOLD_END) }
 
     /** Sends hub screen settings, e.g. display("sleepSeconds" to 30). */
     fun display(vararg fields: Pair<String, Any>) = launchAct {
@@ -111,3 +114,4 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
 
 private const val HOLD_START = -1
 private const val HOLD_REPEAT = -2
+private const val HOLD_END = -3

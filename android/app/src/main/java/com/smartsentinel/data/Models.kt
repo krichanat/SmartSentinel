@@ -73,6 +73,7 @@ data class HubState(
     val weather: Weather = Weather(),
     /** Outdoor PM2.5 at the weather place (Open-Meteo air quality); null until the first reading. */
     val air: Air? = null,
+    val iqair: IqAir = IqAir(),
     val matter: MatterInfo = MatterInfo(),
     /** Points stored for the history charts (one every 5 minutes, up to 7 days). */
     val historyPoints: Int = 0,
@@ -97,7 +98,11 @@ data class HubCommand(val seq: Long = 0, val id: String = "", val on: Boolean = 
 /** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
 @Serializable
 @Immutable
-data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0)
+data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0, val source: String = "", val city: String = "")
+
+/** Whether the hub has an IQAir key (the key itself is never sent back), and its last problem. */
+@Serializable
+data class IqAir(val key: Boolean = false, val error: String? = null)
 
 /**
  * The hub as a Matter device (Google Home). [code] (11 digits) and [qr] (a link whose data= part is the
@@ -147,6 +152,9 @@ data class Weather(
 @Serializable
 @Immutable
 data class Display(
+    /** Seconds to hold the light sensor on a page to open the power menu, and to hold there to confirm. */
+    val powerHold: Int = 3,
+    val powerConfirm: Int = 3,
     val pageSeconds: Int = 4,
     val page: Int = 0,
     val on: Boolean = true,

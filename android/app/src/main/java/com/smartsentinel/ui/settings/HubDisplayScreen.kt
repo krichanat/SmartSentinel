@@ -28,6 +28,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
@@ -114,6 +115,7 @@ import kotlin.math.roundToInt
 private val SLEEP_CHOICES = listOf(15, 30, 60, 120, 300, 600, 0)
 private val HAND_CHOICES = listOf(0, 1, 2, 3, 5, 10)
 private val PAGE_CHOICES = listOf(0, 4, 8, 15, 30, 60)
+private val POWER_CHOICES = (1..10).toList()
 private val AOD_OFF_CHOICES = listOf(0, 30, 60, 300, 600, 1800)
 
 @Composable
@@ -230,6 +232,17 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                     }
                 }
             }
+            item(key = "power") {
+                Column {
+                    SectionHeader(stringResource(R.string.power_menu))
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        HubItem(0, 2, Icons.Filled.PowerSettingsNew, stringResource(R.string.power_open),
+                            stringResource(R.string.power_open_desc, duration(d.powerHold))) { dialog = "powerHold" }
+                        HubItem(1, 2, Icons.Filled.TouchApp, stringResource(R.string.power_confirm),
+                            stringResource(R.string.power_confirm_desc, duration(d.powerConfirm))) { dialog = "powerConfirm" }
+                    }
+                }
+            }
             item(key = "advanced") {
                 Column {
                     SectionHeader(stringResource(R.string.advanced))
@@ -268,6 +281,10 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
         "page" -> ChoiceDialog(stringResource(R.string.screen_page), stringResource(R.string.page_hint), PAGE_CHOICES, d.pageSeconds,
             { if (it == 0) stringResource(R.string.screen_boot_only) else stringResource(R.string.every_dur, duration(it)) }, { dialog = null }) { vm.display("pageSeconds" to it); dialog = null }
         "calibrate" -> CalibrationSheet(vm, d) { dialog = null }
+        "powerHold" -> ChoiceDialog(stringResource(R.string.power_open), stringResource(R.string.power_open_hint), POWER_CHOICES, d.powerHold,
+            { duration(it) }, { dialog = null }) { vm.display("powerHold" to it); dialog = null }
+        "powerConfirm" -> ChoiceDialog(stringResource(R.string.power_confirm), stringResource(R.string.power_confirm_hint), POWER_CHOICES, d.powerConfirm,
+            { duration(it) }, { dialog = null }) { vm.display("powerConfirm" to it); dialog = null }
     }
 }
 
@@ -346,6 +363,7 @@ fun HubWeatherScreen(vm: SentinelViewModel, nav: Nav) {
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
             item(key = "weather") { Column { WeatherSection(vm, state?.weather ?: com.smartsentinel.data.Weather()) } }
+            item(key = "air") { Column { AirSection(vm, state?.air, state?.iqair ?: com.smartsentinel.data.IqAir()) } }
         }
     }
 }
@@ -385,6 +403,7 @@ private fun TapButtons(vm: SentinelViewModel) {
                 is androidx.compose.foundation.interaction.PressInteraction.Release,
                 is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
                     holdJob?.cancel()
+                    if (held) vm.holdEnd()
                     val ms = System.currentTimeMillis() - pressedAt
                     if (!held) {  // no 40 ms minimum: that filters sensor noise, a button press is never noise
                         taps++
@@ -465,7 +484,7 @@ internal fun Footer(text: String) {
 
 @Composable
 private fun pageName(page: Int): String = stringResource(
-    when (page) { 0 -> R.string.page_main; 1 -> R.string.page_weather; 2 -> R.string.page_network; else -> R.string.page_ghome }
+    when (page) { 0 -> R.string.page_main; 1 -> R.string.page_weather; 2 -> R.string.page_air; 3 -> R.string.page_network; else -> R.string.page_ghome }
 )
 
 /**

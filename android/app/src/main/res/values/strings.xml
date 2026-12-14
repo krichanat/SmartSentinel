@@ -433,7 +433,7 @@
     <string name="spot_seated">From the bed or a chair, quieter</string>
     <string name="voice_adc_line">ADC %1$d (%2$d–%3$d) · %4$d/s</string>
     <string name="tap_once">Tap</string>
-    <string name="tap_hint">Works like touching the light sensor: tap any number of times, or hold. Pages: 1 tap = next page, 2 = always-on, 3 = menu. Menu: 1 tap = next, 2 = open or save, hold = back.</string>
+    <string name="tap_hint">Works like touching the light sensor: tap any number of times, or hold. Pages: 1 tap = next page, 2 = always-on, 3 = menu. Menu: 1 tap = next, 2 = open or save, hold = back. Hold on a page = power menu.</string>
     <string name="gh_names_title">Names on the hub</string>
     <string name="gh_names_body">The hub’s screen can’t show Thai letters. Give a device a name for the hub only; Google Home keeps its own name.</string>
     <string name="gh_names_in_home">In Google Home: %1$s</string>
@@ -458,4 +458,25 @@
     <string name="voice_cmd_list">What you can say</string>
     <string name="voice_cmd_list_none">Nothing yet</string>
     <string name="voice_cmd_more">and %1$d more. Names are set on the Google Home page.</string>
+    <string name="power_menu">Power menu</string>
+    <string name="power_open">Hold to open</string>
+    <string name="power_open_desc">Hold the light sensor for %1$s on a page</string>
+    <string name="power_open_hint">How long to hold the light sensor (or the Tap button) on a page before the power menu opens: Off, Restart, Suspend, Cancel.</string>
+    <string name="power_confirm">Hold to confirm</string>
+    <string name="power_confirm_desc">Tap to move, hold %1$s to confirm (a hand over the distance sensor works too)</string>
+    <string name="power_confirm_hint">In the power menu, how long to hold the light sensor, or keep a hand over the distance sensor, before the chosen item runs. Letting go earlier cancels. Off: press BOOT to turn the hub on. Suspend: touch the light sensor to wake it.</string>
+    <string name="page_air">PM2.5 page</string>
+    <string name="air_section">Air quality</string>
+    <string name="air_now">PM2.5 outside</string>
+    <string name="air_none">No reading yet: weather must be on</string>
+    <string name="air_now_line">%1$s µg/m³ · US AQI %2$d · from %3$s</string>
+    <string name="iqair_key">IQAir key</string>
+    <string name="iqair_key_none">Not set: PM2.5 comes from Open-Meteo. Add your free IQAir key to get the AirVisual numbers.</string>
+    <string name="iqair_key_set">Set: the hub uses IQAir (AirVisual), every 20 minutes</string>
+    <string name="iqair_bad_key">IQAir says the key is wrong or expired; using Open-Meteo</string>
+    <string name="iqair_limit">IQAir call limit reached; using Open-Meteo until it resets</string>
+    <string name="iqair_error">IQAir problem (%1$s); using Open-Meteo</string>
+    <string name="iqair_key_help">Get a free Community key: sign in at iqair.com, open Dashboard, then API, and create a key. Paste it here. It is stored on the hub only.</string>
+    <string name="iqair_key_field">API key</string>
+    <string name="iqair_remove">Remove</string>
 </resources>
