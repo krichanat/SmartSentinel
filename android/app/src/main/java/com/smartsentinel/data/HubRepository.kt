@@ -344,6 +344,16 @@ class HubRepository(
         return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin, publicTls = route == Route.CLOUD).history(hours) }.getOrNull()
     }
 
+    suspend fun iqairList(country: String?, state: String?): IqList? {
+        if (settings.value.demo) return IqList(when {
+            country == null -> listOf("Japan", "Thailand", "USA")
+            state == null -> listOf("Bangkok", "Chiang Mai", "Phuket")
+            else -> listOf("Bang Rak", "Pathum Wan", "Phaya Thai")
+        })
+        val b = base ?: return null
+        return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin, publicTls = route == Route.CLOUD).iqairList(country, state) }.getOrNull()
+    }
+
     suspend fun setThresholds(t: Thresholds): String? {
         if (settings.value.demo) { _state.update { it?.copy(thresholds = t) }; return null }
         return act { it.setThresholds(t) }

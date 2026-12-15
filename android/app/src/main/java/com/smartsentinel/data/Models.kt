@@ -51,9 +51,13 @@ data class HubCommand(val seq: Long = 0, val id: String = "", val on: Boolean = 
 @Immutable
 data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0, val source: String = "", val city: String = "")
 
-/** Whether the hub has an IQAir key (the key itself is never sent back), and its last problem. */
+/** IQAir on the hub: whether a key is saved (the key itself is never sent back), its last problem, and the city picked ([city] empty = nearest). */
 @Serializable
-data class IqAir(val key: Boolean = false, val error: String? = null)
+data class IqAir(val key: Boolean = false, val error: String? = null, val country: String = "", val state: String = "", val city: String = "")
+
+/** One IQAir list from the hub (countries, states or cities), or the error IQAir gave. */
+@Serializable
+data class IqList(val items: List<String> = emptyList(), val error: String? = null)
 
 /**
  * The hub as a Matter device (Google Home). [code] (11 digits) and [qr] (a link whose data= part is the

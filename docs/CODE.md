@@ -77,7 +77,7 @@
 - **HTTPS ขาออก** (Open-Meteo, IQAir) ใช้ `setCACertBundle()` กับชุด root certificate ที่ติดมากับ core แทน `setInsecure()` คีย์ IQAir จึงไม่หลุดให้คนดักกลางทาง
 
 ### จอ OLED (`drawOled()`)
-- วนหน้าอัตโนมัติ: หน้าหลัก → สภาพอากาศ → PM2.5 → เครือข่าย → Google Home (หน้า Google Home มีเฉพาะตอนเลือกอุปกรณ์ไว้ `pageCount()` จึงเป็น 4 หรือ 5)
+- วนหน้าอัตโนมัติ: หน้าหลัก → สภาพอากาศ → คุณภาพอากาศ (US AQI ตัวใหญ่, PM2.5 มุมขวาล่าง) → เครือข่าย → Google Home (หน้า Google Home มีเฉพาะตอนเลือกอุปกรณ์ไว้ `pageCount()` จึงเป็น 4 หรือ 5)
 - หน้าที่สำคัญกว่าจะแทรกขึ้นมาก่อน:
   - รหัสจับคู่ ตอนกำลังจับคู่
   - ชื่อและรหัส Wi-Fi สำหรับตั้งค่า ตอนยังไม่ได้ตั้ง Wi-Fi บ้าน
@@ -86,6 +86,9 @@
 
 ### อากาศนอกบ้าน, ประวัติ, กันจอเบิร์น
 - `weatherTask` ดึงพยากรณ์แล้วดึง PM2.5/AQI จาก Open-Meteo Air Quality ตามพิกัดเดียวกัน (`aqPm25`, `aqAqi`)
+- IQAir (`iqairFetch`): ถ้ามีคีย์ ใช้ `city` ตามที่ผู้ใช้เลือก (`iqCountry`/`iqState`/`iqCity` เก็บใน NVS) หรือ `nearest_city` ตามพิกัด ทุกคำขอผ่าน `iqGet()` ที่ตรวจใบรับรองและแปลง error เป็น `bad_key` / `limit`
+  - `GET /api/iqair?country=..&state=..` (`iqairListHandler`) ให้แอปดึงรายชื่อประเทศ → จังหวัด → เมือง ผ่านคีย์ที่อยู่ในตัวหลัก (แอปไม่เคยเห็นคีย์) ชื่อถูก percent-encode ด้วย `urlEncode()` และกรองตัวอักษรก่อนต่อ URL
+  - คีย์ฟรีไม่มี `station` / `nearest_station` และไม่ให้ค่า PM2.5 ตรงๆ ตัวหลักจึงคำนวณกลับจาก AQI ด้วย `pmFromAqi()`
 - **โซนเวลา:** Open-Meteo ส่ง `utc_offset_seconds` ของตำแหน่งนั้นกลับมา (`timezone=auto`) ตัวหลักเอาไปตั้ง `TZ` ด้วย `applyTz()` และเก็บไว้ใน NVS (`tzoff`) ใช้ตอนบูตครั้งถัดไป ค่าเริ่มต้นคือ UTC+7 จึงไม่ต้องแก้โค้ดถ้าเอาไปใช้ประเทศอื่น
 - `historyTask` (core 0): ทุกช่อง 5 นาทีเก็บ `HistPoint` (เวลา, อุณหภูมิ, ความชื้น, PM2.5, อุณหภูมิ/ความชื้นนอกบ้าน) ลงวงแหวน 2016 จุดใน PSRAM แล้วเซฟ `/history.bin` บน FFat ทุก 30 นาที (เขียน `.tmp` แล้ว rename กันไฟล์พัง)
 - `GET /api/history?hours=1..168` ส่ง JSON แบบ chunked: `{"interval":300,"points":[[t,temp,hum,pm,outT,outH],...]}`

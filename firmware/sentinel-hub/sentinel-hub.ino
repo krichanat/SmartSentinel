@@ -361,6 +361,9 @@ static char iqKey[48] = "";          // never sent back out (state only says whe
 static char aqSource[12] = "";       // "iqair" or "open-meteo"
 static char aqCity[32] = "";         // IQAir's nearest city
 static char iqErr[24] = "";          // last IQAir problem ("bad_key", "limit", "http 500", ...)
+// The IQAir city the user picked in the app (country, state, city as IQAir names them). Empty city: the
+// nearest city to the weather place. The free plan has city data only; stations need a paid plan.
+static char iqCountry[40] = "", iqState[48] = "", iqCity[48] = "";
 static volatile bool iqRefresh = false;
 static bool tofNear = false;         // a hand is in front of the distance sensor (same streak rule as the screen)
 
@@ -1556,7 +1559,7 @@ static const char *const AQ_ADVICE[6] = {"Air is clean", "OK for most", "for sen
 // (six equal parts, one per level, like AirVisual) with a marker and filled up to the reading, and the
 // source and age at the bottom.
 static void drawAirPage() {
-  drawHeader("PM2.5 ug/m3");
+  drawHeader("US AQI");
   char s[24];
   if (!aqFresh()) {
     oled.setFont(u8g2_font_6x12_tr);
@@ -1568,7 +1571,7 @@ static void drawAirPage() {
     return;
   }
   int aqi = aqAqi, lv = aqLevel(max(aqi, 0));
-  snprintf(s, sizeof(s), "%.0f", aqPm25);
+  if (aqi >= 0) snprintf(s, sizeof(s), "%d", aqi); else strlcpy(s, "--", sizeof(s));
   oled.setFont(u8g2_font_logisoso22_tn);
   oled.drawStr(0, 41, s);
   // level: the largest font that fits right of the number
@@ -1595,12 +1598,12 @@ static void drawAirPage() {
     if (fill > 0) oled.drawBox(x, by, fill, bh);
   }
   oled.drawTriangle(pos - 3, by - 5, pos + 3, by - 5, pos, by - 2);  // marker above the scale
-  // bottom: source + age, AQI
+  // bottom: source + age, PM2.5
   uint32_t mins = (millis() - aqAt) / 60000;
   const char *src = !strcmp(aqSource, "iqair") ? "IQAir" : "Open-Meteo";
   if (mins < 1) snprintf(s, sizeof(s), "%s now", src); else snprintf(s, sizeof(s), "%s %lum ago", src, (unsigned long)mins);
   oled.drawStr(0, 63, s);
-  snprintf(s, sizeof(s), "AQI %d", aqi);
+  snprintf(s, sizeof(s), "PM2.5 %.0f", aqPm25);
   oled.drawStr(128 - oled.getStrWidth(s), 63, s);
 }
 
@@ -1608,14 +1611,14 @@ static void drawWeatherPage() {
   bool ascii = true;
   for (const char *c = wxPlace; *c; c++) if ((uint8_t)*c > 126) ascii = false;
   char s[24], pm[16] = "";
-  if (aqFresh()) snprintf(pm, sizeof(pm), "PM2.5 %.0f", aqPm25);
+  if (aqFresh() && aqAqi >= 0) snprintf(pm, sizeof(pm), "AQI %d", aqAqi);
   char title[48];
   strlcpy(title, wxPlace[0] && ascii ? wxPlace : "Weather", sizeof(title));
   oled.setFont(u8g2_font_6x12_tr);
   int pw = pm[0] ? oled.getStrWidth(pm) : 0;
   while (pm[0] && strlen(title) > 1 && oled.getStrWidth(title) > 128 - pw - 8) title[strlen(title) - 1] = 0;
   drawHeader(title);
-  if (pm[0]) {  // PM2.5 in place of the status letters
+  if (pm[0]) {  // outdoor US AQI in place of the status letters
     oled.setDrawColor(0);
     oled.drawBox(128 - pw - 6, 0, pw + 6, 11);
     oled.setDrawColor(1);
@@ -1664,9 +1667,9 @@ static void drawWeatherPage() {
 static void mainContent(uint8_t parts) {
   char s[16];
   if (parts & M_HEAD) {
-    if (aqFresh() && aqAqi >= 0) {  // outdoor PM2.5 and its level in place of the name
+    if (aqFresh() && aqAqi >= 0) {  // outdoor US AQI and its level in place of the name
       char t[16];
-      snprintf(t, sizeof(t), "PM2.5 %.0f", aqPm25);
+      snprintf(t, sizeof(t), "AQI %d", aqAqi);
       drawHeader(t);
       oled.setFont(u8g2_font_6x12_tr);
       int x = oled.getStrWidth(t) + 5;
@@ -2361,7 +2364,12 @@ static void fillState(JsonDocument &d) {
     a["source"] = aqSource;
     if (aqCity[0]) a["city"] = aqCity;
   }
-  { JsonObject iq = d["iqair"].to<JsonObject>(); iq["key"] = iqKey[0] != 0; if (iqErr[0]) iq["error"] = iqErr; }
+  {
+    JsonObject iq = d["iqair"].to<JsonObject>();
+    iq["key"] = iqKey[0] != 0;
+    if (iqErr[0]) iq["error"] = iqErr;
+    if (iqCity[0]) { iq["country"] = iqCountry; iq["state"] = iqState; iq["city"] = iqCity; }
+  }
   JsonObject mt = d["matter"].to<JsonObject>();
   mt["running"] = matterUp;
   if (matterUp) {
@@ -2853,6 +2861,14 @@ static esp_err_t displayHandler(httpd_req_t *req) {
       iqErr[0] = 0;
       iqRefresh = true;
     }
+    if (!in["iqCity"].isNull()) {  // "" goes back to the nearest city
+      strlcpy(iqCity, in["iqCity"] | "", sizeof(iqCity));
+      strlcpy(iqState, iqCity[0] ? (in["iqState"] | "") : "", sizeof(iqState));
+      strlcpy(iqCountry, iqCity[0] ? (in["iqCountry"] | "") : "", sizeof(iqCountry));
+      prefs.putString("iq_co", iqCountry); prefs.putString("iq_st", iqState); prefs.putString("iq_ci", iqCity);
+      iqErr[0] = 0;
+      iqRefresh = true;
+    }
     if (!in["handOffSeconds"].isNull()) { handOffSeconds = constrain(in["handOffSeconds"].as<int>(), 0, 30); prefs.putUChar("hand_s", handOffSeconds); }
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
@@ -2934,6 +2950,8 @@ static esp_err_t historyHandler(httpd_req_t *req) {
   return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
+static esp_err_t iqairListHandler(httpd_req_t *req);  // with the weather code below
+
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
   cfg.max_uri_handlers = 24;
@@ -2967,6 +2985,7 @@ static void startHttp() {
     {.uri = "/api/history", .method = HTTP_GET, .handler = historyHandler},
     {.uri = "/api/oled", .method = HTTP_GET, .handler = oledHandler},
     {.uri = "/api/oled/stream", .method = HTTP_GET, .handler = oledStreamHandler},
+    {.uri = "/api/iqair", .method = HTTP_GET, .handler = iqairListHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
@@ -3120,23 +3139,57 @@ static float pmFromAqi(int aqi) {
   return AQ_C[6];
 }
 
-// IQAir's nearest city to the weather place. Needs the user's key; failures keep the Open-Meteo values.
-static void iqairFetch(float lat, float lon) {
+// Percent-encodes a name for an IQAir query (city names have spaces, some have accents).
+static void urlEncode(const char *in, char *out, size_t cap) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t n = 0;
+  for (const uint8_t *c = (const uint8_t *)in; *c && n + 4 < cap; c++) {
+    if (isalnum(*c) || *c == '-' || *c == '_' || *c == '.' || *c == '~') out[n++] = *c;
+    else { out[n++] = '%'; out[n++] = hex[*c >> 4]; out[n++] = hex[*c & 15]; }
+  }
+  out[n] = 0;
+}
+
+// One IQAir call: path + query (without the key). Fills j and returns the HTTP code; on failure err gets
+// "bad_key", "limit", IQAir's own message or "http <code>".
+static int iqGet(const char *pathQuery, JsonDocument &j, char *err, size_t errCap) {
   char key[sizeof(iqKey)];
   { Guard g; strlcpy(key, iqKey, sizeof(key)); }
-  if (!key[0]) return;
-  char url[200];
-  snprintf(url, sizeof(url), "https://api.airvisual.com/v2/nearest_city?lat=%.4f&lon=%.4f&key=%s", lat, lon, key);
+  if (!key[0]) { strlcpy(err, "no_key", errCap); return -1; }
+  String url = String("https://api.airvisual.com/v2/") + pathQuery + (strchr(pathQuery, '?') ? "&key=" : "?key=") + key;
   WiFiClientSecure tls;
   tls.setCACertBundle(crtBundleStart, crtBundleEnd - crtBundleStart);
   HTTPClient http;
   http.setTimeout(8000);
   int code = http.begin(tls, url) ? http.GET() : -1;
-  JsonDocument j(&psJson);
   bool parsed = code > 0 && !deserializeJson(j, http.getString());
   http.end();
+  if (code == 200 && parsed && j["status"] == "success") { err[0] = 0; return 200; }
+  const char *msg = parsed ? (j["data"]["message"] | "") : "";
+  if (!strcmp(msg, "incorrect_api_key") || !strcmp(msg, "api_key_expired") || !strcmp(msg, "permission_denied")) strlcpy(err, "bad_key", errCap);
+  else if (!strcmp(msg, "call_limit_reached") || !strcmp(msg, "too_many_requests") || code == 429) strlcpy(err, "limit", errCap);
+  else if (msg[0]) strlcpy(err, msg, errCap);
+  else snprintf(err, errCap, "http %d", code);
+  return code > 0 ? code : -1;
+}
+
+// IQAir's data for the city the user picked, else for the nearest city to the weather place. Needs the
+// user's key; failures keep the Open-Meteo values.
+static void iqairFetch(float lat, float lon) {
+  char q[220], co[40], st[48], ci[48];
+  { Guard g; if (!iqKey[0]) return; strlcpy(co, iqCountry, sizeof(co)); strlcpy(st, iqState, sizeof(st)); strlcpy(ci, iqCity, sizeof(ci)); }
+  if (ci[0]) {
+    char eci[100], est[100], eco[80];
+    urlEncode(ci, eci, sizeof(eci)); urlEncode(st, est, sizeof(est)); urlEncode(co, eco, sizeof(eco));
+    snprintf(q, sizeof(q), "city?city=%s&state=%s&country=%s", eci, est, eco);
+  } else {
+    snprintf(q, sizeof(q), "nearest_city?lat=%.4f&lon=%.4f", lat, lon);
+  }
+  JsonDocument j(&psJson);
+  char err[sizeof(iqErr)];
+  int code = iqGet(q, j, err, sizeof(err));
   Guard g;
-  if (code == 200 && parsed && j["status"] == "success" && !j["data"]["current"]["pollution"]["aqius"].isNull()) {
+  if (code == 200 && !j["data"]["current"]["pollution"]["aqius"].isNull()) {
     JsonObject p = j["data"]["current"]["pollution"];
     aqAqi = p["aqius"] | -1;
     if (!strcmp(p["mainus"] | "", "p2") || isnan(aqPm25)) aqPm25 = pmFromAqi(aqAqi);
@@ -3146,13 +3199,43 @@ static void iqairFetch(float lat, float lon) {
     iqErr[0] = 0;
     Serial.printf("[iqair] %s AQI %d (%s)\n", aqCity, aqAqi, p["mainus"] | "?");
   } else {
-    const char *msg = parsed ? (j["data"]["message"] | "") : "";
-    if (!strcmp(msg, "incorrect_api_key") || !strcmp(msg, "api_key_expired") || !strcmp(msg, "permission_denied")) strlcpy(iqErr, "bad_key", sizeof(iqErr));
-    else if (!strcmp(msg, "call_limit_reached") || !strcmp(msg, "too_many_requests") || code == 429) strlcpy(iqErr, "limit", sizeof(iqErr));
-    else if (msg[0]) strlcpy(iqErr, msg, sizeof(iqErr));
-    else snprintf(iqErr, sizeof(iqErr), "http %d", code);
+    strlcpy(iqErr, code == 200 ? "no_data" : err, sizeof(iqErr));
     Serial.printf("[iqair] failed: %s\n", iqErr);
   }
+}
+
+// GET /api/iqair[?country=..[&state=..]]: IQAir's countries, states of a country or cities of a state,
+// for the city picker in the app. {"items":[names]} or {"error":..}. Each list is one call of the plan's
+// monthly allowance.
+static esp_err_t iqairListHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  char qs[256] = "", co[100] = "", st[100] = "";
+  if (httpd_req_get_url_query_str(req, qs, sizeof(qs)) == ESP_OK) {
+    httpd_query_key_value(qs, "country", co, sizeof(co));
+    httpd_query_key_value(qs, "state", st, sizeof(st));
+  }
+  // the app sends names already percent-encoded; keep only URL-safe characters so nothing else gets in
+  for (char *v : {co, st}) for (char *c = v; *c; c++) if (!isalnum((uint8_t)*c) && !strchr("%-_.~+", *c)) *c = '_';
+  char q[240];
+  const char *field;
+  if (!co[0]) { strlcpy(q, "countries", sizeof(q)); field = "country"; }
+  else if (!st[0]) { snprintf(q, sizeof(q), "states?country=%s", co); field = "state"; }
+  else { snprintf(q, sizeof(q), "cities?state=%s&country=%s", st, co); field = "city"; }
+  JsonDocument j(&psJson);
+  char err[sizeof(iqErr)];
+  int code = iqGet(q, j, err, sizeof(err));
+  JsonDocument out(&psJson);
+  if (code == 200) {
+    JsonArray items = out["items"].to<JsonArray>();
+    for (JsonObject o : j["data"].as<JsonArray>()) if (!o[field].isNull()) items.add(o[field].as<const char *>());
+  } else {
+    out["error"] = err;
+    if (!strcmp(err, "bad_key") || !strcmp(err, "limit")) { Guard g; strlcpy(iqErr, err, sizeof(iqErr)); }
+  }
+  String body;
+  serializeJson(out, body);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, body.c_str(), body.length());
 }
 
 static void weatherTask(void *) {
@@ -3506,7 +3589,7 @@ static const char *cloudRun(JsonVariantConst cmd) {
 // handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
 // anyway), the Wi-Fi setup pages or the camera and OLED streams.
 static bool relayAllowed(const char *m, const char *p) {
-  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled"};
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled", "/api/iqair"};
   static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
   size_t n = strcspn(p, "?");
   auto in = [&](const char *const *list, size_t count) {
@@ -3756,6 +3839,9 @@ void setup() {
   tofTo = prefs.getUShort("tof_to", tofTo);
   wxOn = prefs.getBool("wx_on", wxOn);
   strlcpy(iqKey, prefs.getString("iq_key", "").c_str(), sizeof(iqKey));
+  strlcpy(iqCountry, prefs.getString("iq_co", "").c_str(), sizeof(iqCountry));
+  strlcpy(iqState, prefs.getString("iq_st", "").c_str(), sizeof(iqState));
+  strlcpy(iqCity, prefs.getString("iq_ci", "").c_str(), sizeof(iqCity));
   wxAuto = prefs.getBool("wx_auto", wxAuto);
   if (!wxAuto) {
     wxLat = prefs.getFloat("wx_lat", NAN); wxLon = prefs.getFloat("wx_lon", NAN);

@@ -373,7 +373,8 @@ For AirVisual numbers:
 1. Sign up for the free Community plan at <https://dashboard.iqair.com>.
 2. **API → Create key**, copy the key.
 3. In the app: **Settings → Hub screen → Weather → IQAir key**, paste it.
-4. **It worked** when the PM2.5 card says it comes from IQAir.
+4. **It worked** when "Air outside" says it comes from IQAir.
+5. To choose the area yourself: **IQAir city** → country → state → city. A free key can't choose a station; that needs a paid plan.
 
 ## 12. Updating the firmware later
 

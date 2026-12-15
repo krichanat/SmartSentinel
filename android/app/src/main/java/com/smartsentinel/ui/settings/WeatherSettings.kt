@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -103,20 +104,22 @@ fun WeatherSection(vm: SentinelViewModel, w: Weather) {
 }
 
 /**
- * Outdoor PM2.5 on the hub (main page header and its own page): from IQAir (the AirVisual app's data)
- * when the user saves their own free API key here, else from Open-Meteo. The key goes to the hub only;
- * the hub never sends it back, it only says whether one is set.
+ * Outdoor air on the hub (the US AQI in the main page header and on its own page): from IQAir (the
+ * AirVisual app's data) when the user saves their own free API key here, else from Open-Meteo. The key
+ * goes to the hub only; the hub never sends it back, it only says whether one is set. With a key, the
+ * user can pick the IQAir city to read; the free plan has city data only (stations need a paid plan).
  */
 @Composable
 fun AirSection(vm: SentinelViewModel, air: com.smartsentinel.data.Air?, iq: com.smartsentinel.data.IqAir) {
     var editing by rememberSaveable { mutableStateOf(false) }
+    var pickingCity by rememberSaveable { mutableStateOf(false) }
     SectionHeader(stringResource(R.string.air_section))
     Column(Modifier.padding(horizontal = 16.dp)) {
-        HubItem(0, 2, Icons.Filled.Air, stringResource(R.string.air_now),
+        HubItem(0, 3, Icons.Filled.Air, stringResource(R.string.air_now),
             if (air == null) stringResource(R.string.air_no_reading)
-            else stringResource(R.string.air_now_line, "%.0f".format(air.pm25), air.aqi,
+            else stringResource(R.string.air_now_line, air.aqi, "%.0f".format(air.pm25),
                 if (air.source == "iqair") "IQAir" + (if (air.city.isNotEmpty()) " · ${air.city}" else "") else "Open-Meteo")) {}
-        HubItem(1, 2, Icons.Filled.Key, stringResource(R.string.iqair_key),
+        HubItem(1, 3, Icons.Filled.Key, stringResource(R.string.iqair_key),
             when {
                 !iq.key -> stringResource(R.string.iqair_key_none)
                 iq.error == "bad_key" -> stringResource(R.string.iqair_bad_key)
@@ -124,7 +127,17 @@ fun AirSection(vm: SentinelViewModel, air: com.smartsentinel.data.Air?, iq: com.
                 iq.error != null -> stringResource(R.string.iqair_error, iq.error)
                 else -> stringResource(R.string.iqair_key_set)
             }) { editing = true }
+        HubItem(2, 3, Icons.Filled.Place, stringResource(R.string.iqair_city),
+            when {
+                !iq.key -> stringResource(R.string.iqair_city_needs_key)
+                iq.city.isEmpty() -> stringResource(R.string.iqair_city_nearest)
+                else -> listOf(iq.city, iq.state, iq.country).joinToString(", ")
+            } + "\n" + stringResource(R.string.iqair_city_desc), enabled = iq.key) { pickingCity = true }
     }
+    if (pickingCity) IqCityDialog(vm,
+        onDismiss = { pickingCity = false },
+        onNearest = { vm.display("iqCity" to ""); pickingCity = false },
+    ) { country, state, city -> vm.display("iqCountry" to country, "iqState" to state, "iqCity" to city); pickingCity = false }
     if (editing) {
         var key by rememberSaveable { mutableStateOf("") }
         AlertDialog(
@@ -267,5 +280,86 @@ private fun PlaceDialog(onDismiss: () -> Unit, onAuto: () -> Unit, onPick: (Plac
         },
         confirmButton = { TextButton(onClick = onAuto) { Text(stringResource(R.string.weather_use_auto)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/**
+ * IQAir city picker: country, then state, then city, each list fetched by the hub with the user's key
+ * (one call of the plan's allowance each). A filter field narrows long lists. "Nearest" goes back to
+ * the nearest city to the weather place.
+ */
+@Composable
+private fun IqCityDialog(vm: SentinelViewModel, onDismiss: () -> Unit, onNearest: () -> Unit, onPick: (String, String, String) -> Unit) {
+    var country by rememberSaveable { mutableStateOf<String?>(null) }
+    var state by rememberSaveable { mutableStateOf<String?>(null) }
+    var filter by rememberSaveable(country, state) { mutableStateOf("") }
+    var items by remember { mutableStateOf<List<String>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(country, state) {
+        items = null
+        error = null
+        val r = vm.iqairList(country, state)
+        when {
+            r == null -> error = ""
+            r.error != null -> error = r.error
+            else -> items = r.items
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(when {
+                country == null -> R.string.iqair_pick_country
+                state == null -> R.string.iqair_pick_state
+                else -> R.string.iqair_pick_city
+            }))
+        },
+        text = {
+            Column {
+                if (country != null) Text(listOfNotNull(state, country).joinToString(", "),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp))
+                OutlinedTextField(
+                    value = filter, onValueChange = { filter = it }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    label = { Text(stringResource(R.string.iqair_filter)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val list = items
+                when {
+                    error != null -> Text(stringResource(when (error) {
+                        "bad_key" -> R.string.iqair_bad_key
+                        "limit" -> R.string.iqair_limit
+                        else -> R.string.iqair_list_failed
+                    }), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
+                    list == null -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))
+                    else -> {
+                        val shown = list.filter { it.contains(filter.trim(), ignoreCase = true) }
+                        if (shown.isEmpty()) Text(stringResource(R.string.weather_no_results), Modifier.padding(top = 12.dp))
+                        LazyColumn(Modifier.heightIn(max = 360.dp).padding(top = 8.dp)) {
+                            items(shown) { name ->
+                                ListItem(
+                                    headlineContent = { Text(name) },
+                                    modifier = Modifier.clickable {
+                                        when {
+                                            country == null -> country = name
+                                            state == null -> state = name
+                                            else -> onPick(country!!, state!!, name)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onNearest) { Text(stringResource(R.string.iqair_use_nearest)) } },
+        dismissButton = {
+            Row {
+                if (country != null) TextButton(onClick = { if (state != null) state = null else country = null }) { Text(stringResource(R.string.back)) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            }
+        },
     )
 }

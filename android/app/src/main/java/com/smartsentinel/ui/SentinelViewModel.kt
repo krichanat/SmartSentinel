@@ -76,6 +76,7 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     /** The hub's OLED, frame by frame, while something collects it (the hub screen settings). */
     fun oledFrames() = repo.oledFrames()
     suspend fun history(hours: Int) = repo.history(hours)
+    suspend fun iqairList(country: String?, state: String?) = repo.iqairList(country, state)
 
     private val _day = kotlinx.coroutines.flow.MutableStateFlow<com.smartsentinel.data.HistoryResponse?>(null)
     /** The last 24 hours, for the small charts on the dashboard. */

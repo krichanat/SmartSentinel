@@ -111,6 +111,13 @@ class SentinelApi(
 
     suspend fun history(hours: Int): HistoryResponse = json.decodeFromString(call("/api/history?hours=$hours", timeoutMs = 10_000))
 
+    /** IQAir's countries, the states of [country] or the cities of [state]; the hub asks IQAir with its key. */
+    suspend fun iqairList(country: String?, state: String?): IqList {
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+        val q = listOfNotNull(country?.let { "country=" + enc(it) }, state?.let { "state=" + enc(it) }).joinToString("&")
+        return json.decodeFromString(call("/api/iqair" + (if (q.isEmpty()) "" else "?$q"), timeoutMs = 20_000))
+    }
+
     suspend fun events(since: Long): EventsResponse = json.decodeFromString(call("/api/events?since=$since"))
 
     suspend fun setOutput(id: String, on: Boolean? = null, color: String? = null): HubState {
