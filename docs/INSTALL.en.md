@@ -178,6 +178,7 @@ The camera finds the hub's `SmartSentinel-XXXX` Wi-Fi and joins it by itself.
 6. Put your phone back on your home Wi-Fi.
 
 - Your home Wi-Fi must be **2.4 GHz**. ESP32 has no 5 GHz.
+- **To change the home Wi-Fi later:** hold BOOT for 1 second first, then do 2–4 within 2 minutes. After the first setup the page only opens then, so nobody else can re-point the hub. Or type `wifi <name> <password>` in the Serial Monitor.
 - The clock follows the time zone of your home's location automatically.
 - The hub always keeps its own Wi-Fi on: the camera needs it, and the app can still reach the hub through it when your internet is down.
 
@@ -263,7 +264,7 @@ Pick **one**:
 
 ### B: Port forward on the router
 
-1. **Reserve the hub's IP:** open the router's admin page (often `192.168.1.1` or `192.168.0.1`; see the label under the router). Under *DHCP / Static IP / Address Reservation*, find the device whose MAC matches the hub (shown in the app under **Settings → Hub**, or by typing `status` in the Serial Monitor) and reserve its IP.
+1. **Reserve the hub's IP:** open the router's admin page (often `192.168.1.1` or `192.168.0.1`; see the label under the router). Under *DHCP / Static IP / Address Reservation*, find the device with the hub's IP (the app shows it under **Settings → Hub**, in the line `Firmware … · 192.168.x.x · …`) and reserve that IP. For the MAC, type `status` in the Serial Monitor.
 2. **Port forward:** under *Port Forwarding / Virtual Server / NAT* add:
    - External port `8443`, TCP
    - Internal IP: the hub's reserved IP
@@ -296,7 +297,8 @@ The hub is a Matter-over-Wi-Fi device. Google Home sees: temperature, humidity, 
    2. **Create a project** with any name.
    3. **Add Matter integration** and click Next to the device page.
    4. Enter **Vendor ID** `0xFFF1` and **Product ID** `0x8000`, choose a device type and **Save**.
-3. In Smart Sentinel: Home → the devices card → **Google Home** → **Add to Google Home**.
+3. In Smart Sentinel: **Settings → Google Home → Add to Google Home**.
+   (The **Connect Google Home** button on Home is for 10.3, a different thing.)
 4. Follow Google's screens (home and room).
 5. **It worked** when the 4 devices appear in the Google Home app and "Hey Google, turn off the light" works.
 
@@ -331,13 +333,13 @@ Google Home works without this, but values may update slowly.
 1. Open <https://console.cloud.google.com> and pick the same project as above.
 2. **APIs & Services → Library** → `HomeGraph API` → **Enable**.
 3. **IAM & Admin → Service Accounts → Create service account**, e.g. `homegraph`, no role, Done.
-4. Make a key pair:
+4. In a terminal **in `SmartSentinel/cloud`** (the same folder as way A of step 9), make a key pair:
    ```bash
-   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout cloud/.homegraph-key.pem -out cloud/homegraph-cert.pem -subj /CN=homegraph
+   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout .homegraph-key.pem -out homegraph-cert.pem -subj /CN=homegraph
    ```
    Git ignores both files.
-5. On the service account: **Keys → Add key → Upload existing key** → `cloud/homegraph-cert.pem`.
-6. In `cloud`:
+5. On the service account: **Keys → Add key → Upload existing key** → `SmartSentinel/cloud/homegraph-cert.pem`.
+6. Still in `SmartSentinel/cloud`:
    ```bash
    npx wrangler secret put HG_KEY < .homegraph-key.pem
    npx wrangler secret put HG_EMAIL
@@ -370,14 +372,14 @@ Without it, PM2.5 comes from Open-Meteo with no sign-up.
 For AirVisual numbers:
 1. Sign up for the free Community plan at <https://dashboard.iqair.com>.
 2. **API → Create key**, copy the key.
-3. In the app: **Settings → Hub screen**, scroll to **IQAir key**, paste it.
+3. In the app: **Settings → Hub screen → Weather → IQAir key**, paste it.
 4. **It worked** when the PM2.5 card says it comes from IQAir.
 
 ## 12. Updating the firmware later
 
 No cable needed when your computer is on the same Wi-Fi as the hub:
 1. Arduino IDE → **Tools → Port** → the network port named `smartsentinel`.
-2. Upload. If asked for a password, use `SENTINEL_CAM_KEY` from `secrets.h`.
+2. Upload. If asked for a password, use `SENTINEL_OTA_PASS` from `firmware/sentinel-hub/secrets.h`.
 
 Updates from outside the home are not possible, on purpose.
 
@@ -408,6 +410,7 @@ Serial Monitor (Arduino IDE → Tools → Serial Monitor, **115200** baud, line 
 - **Never share `secrets.h`, `cloud/.secrets.env`, `cloud/.homegraph-key.pem`, or a `.bin` you compiled.** They carry your home's secrets. Git ignores them.
 - Releases carry the app (.apk) only, never firmware: firmware needs each home's own secrets, so everyone compiles their own.
 - Never forward port 80 or 3232 (OTA) to the internet.
+- Upgrading from an earlier version: run `tools/gen-secrets.sh` again. It only adds the missing `SENTINEL_OTA_PASS`; the other secrets stay.
 - If you think a secret leaked: delete `firmware/*/secrets.h`, run `tools/gen-secrets.sh` again, re-flash both boards, pair the app again, and give the Worker the new `HUB_KEY`.
 
 For every screen and feature, see [USER-GUIDE.md](USER-GUIDE.md).

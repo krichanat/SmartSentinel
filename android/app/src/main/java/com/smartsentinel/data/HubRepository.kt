@@ -164,8 +164,11 @@ class HubRepository(
 
     private fun url(host: String) = if (host.startsWith("http")) host.trimEnd('/') else "http://${host.trimEnd('/')}"
 
-    /** The remote address goes through the router's port forward to the hub's HTTPS port. */
-    private fun remoteUrl(host: String) = if (host.startsWith("http")) host.trimEnd('/') else "https://${host.trimEnd('/')}"
+    /**
+     * The remote address goes through the router's port forward to the hub's HTTPS port. Always HTTPS, even
+     * if "http://" was typed: the token must never cross the internet unencrypted or without the pinned certificate.
+     */
+    private fun remoteUrl(host: String) = "https://" + host.trim().substringAfter("://").trimEnd('/')
 
     private suspend fun findRoute(s: Settings) {
         val candidates = buildList {
@@ -336,7 +339,9 @@ class HubRepository(
             })
         }
         val b = base ?: return null
-        return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin).history(hours) }.getOrNull()
+        // Same client as every other call, so through the cloud the Worker's public certificate is checked
+        // instead of the hub's pinned one.
+        return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin, publicTls = route == Route.CLOUD).history(hours) }.getOrNull()
     }
 
     suspend fun setThresholds(t: Thresholds): String? {

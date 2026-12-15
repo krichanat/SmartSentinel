@@ -1,39 +1,119 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 760" font-family="Noto Sans Thai, Noto Sans, sans-serif">
-<rect width="1100" height="760" fill="#fff"/>
-<text x="40" y="48" font-size="26" font-weight="700" fill="#1b1b1f">Smart Sentinel: วงจรเพิ่ม ToF + เซ็นเซอร์แสง</text>
-<text x="40" y="76" font-size="15" fill="#5d5e67">ของเดิม (OLED, DHT11, เอาต์พุต) ต่อไว้เหมือนเดิม ไม่ต้องย้าย</text>
-<!-- ESP32-S3 -->
-<rect x="420" y="120" width="260" height="560" rx="14" fill="#1d3b6a"/>
-<text x="550" y="160" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">ESP32-S3 DevKit</text>
-<g font-size="16" fill="#fff" font-family="monospace">
-<text x="440" y="220">3V3</text><text x="440" y="300">GND</text><text x="440" y="380">GPIO8 SDA</text><text x="440" y="440">GPIO9 SCL</text>
-<text x="660" y="470" text-anchor="end">GPIO7</text><text x="440" y="510">GPIO15</text>
-<text x="440" y="620" fill="#9fb4d6">(OLED อยู่ที่ 8/9 แล้ว)</text>
-</g>
-<!-- ToF -->
-<rect x="40" y="300" width="250" height="230" rx="12" fill="#e8f0e8" stroke="#2e7d32" stroke-width="2"/>
-<text x="165" y="335" font-size="19" font-weight="700" text-anchor="middle" fill="#1b5e20">ToF VL53L0X</text>
-<text x="165" y="357" font-size="13" text-anchor="middle" fill="#33691e">วัดระยะ &lt; 10 ซม. → เปิดจอ</text>
-<g font-size="16" font-family="monospace" fill="#1b1b1f">
-<text x="270" y="390" text-anchor="end">VIN</text><text x="270" y="420" text-anchor="end">GND</text><text x="270" y="450" text-anchor="end">SDA</text><text x="270" y="480" text-anchor="end">SCL</text><text x="270" y="510" text-anchor="end">XSHUT</text></g>
-<!-- LDR -->
-<rect x="820" y="420" width="240" height="210" rx="12" fill="#f3e5f5" stroke="#6a1b9a" stroke-width="2"/>
-<text x="940" y="455" font-size="19" font-weight="700" text-anchor="middle" fill="#4a148c">เซ็นเซอร์แสง (LDR)</text>
-<text x="940" y="477" font-size="13" text-anchor="middle" fill="#4a148c">วัดแสง → ปรับความสว่างจอ</text>
-<g font-size="16" font-family="monospace" fill="#1b1b1f"><text x="840" y="520">VCC</text><text x="840" y="550">GND</text><text x="840" y="580">OUT</text></g>
-<!-- wires -->
-<g fill="none" stroke-width="3" stroke-linecap="round">
-<path d="M280 385 H350 V215 H430" stroke="#d32f2f"/>
-<path d="M280 415 H360 V295 H430" stroke="#212121"/>
-<path d="M280 445 H370 V375 H430" stroke="#1565c0"/>
-<path d="M280 475 H380 V435 H430" stroke="#f9a825"/>
-<path d="M280 505 H430" stroke="#6d4c41" stroke-dasharray="7 6"/>
-<path d="M835 515 H800 V700 H340 V215 H430" stroke="#d32f2f"/>
-<path d="M835 545 H790" stroke="#212121"/>
-<path d="M835 575 H720 V465 H670" stroke="#8e24aa"/>
-</g>
-<path d="M790 545 V660 H400 V295 H430" stroke="#212121" stroke-width="3" fill="none"/>
-<g fill="#212121"><circle cx="790" cy="545" r="5"/><circle cx="400" cy="295" r="5"/><circle cx="340" cy="215" r="5"/></g>
-<text x="40" y="575" font-size="14" fill="#5d5e67">XSHUT (เส้นประ) ไม่บังคับ ถ้าโมดูลไม่มีขานี้ข้ามได้</text>
-<text x="40" y="720" font-size="14" fill="#5d5e67">เซ็นเซอร์แสงต้องใช้ 3V3 เท่านั้น · GPIO7 อยู่ฝั่งเดียวกับ GPIO4/8/9/15 (บน DevKitC-1)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" font-family="Noto Sans, Noto Sans Thai, sans-serif">
+<rect width="1200" height="900" fill="#fff"/>
+<text x="40" y="52" font-size="28" font-weight="700" fill="#1b1b1f">Smart Sentinel wiring · การต่อสาย</text>
+<text x="40" y="82" font-size="16" fill="#5d5e67">ESP32-S3 DevKitC-1 (N16R8). Unplug USB before wiring · ถอดสาย USB ก่อนต่อสายทุกครั้ง</text>
+<rect x="470" y="120" width="190" height="660" rx="14" fill="#1d3b6a"/>
+<text x="565" y="156" font-size="19" font-weight="700" fill="#fff" text-anchor="middle">ESP32-S3</text>
+<text x="565" y="178" font-size="13" fill="#c5d3ea" text-anchor="middle">DevKitC-1 N16R8</text>
+<circle cx="470" cy="350" r="6" fill="#fff"/>
+<text x="484" y="355" font-size="15" font-family="monospace" fill="#fff">3V3</text>
+<circle cx="470" cy="400" r="6" fill="#fff"/>
+<text x="484" y="405" font-size="15" font-family="monospace" fill="#fff">GND</text>
+<circle cx="470" cy="450" r="6" fill="#fff"/>
+<text x="484" y="455" font-size="15" font-family="monospace" fill="#fff">GPIO8</text>
+<circle cx="470" cy="500" r="6" fill="#fff"/>
+<text x="484" y="505" font-size="15" font-family="monospace" fill="#fff">GPIO9</text>
+<circle cx="470" cy="550" r="6" fill="#fff"/>
+<text x="484" y="555" font-size="15" font-family="monospace" fill="#fff">GPIO15</text>
+<circle cx="660" cy="250" r="6" fill="#fff"/>
+<text x="646" y="255" font-size="15" font-family="monospace" fill="#fff" text-anchor="end">3V3</text>
+<circle cx="660" cy="300" r="6" fill="#fff"/>
+<text x="646" y="305" font-size="15" font-family="monospace" fill="#fff" text-anchor="end">GND</text>
+<circle cx="660" cy="350" r="6" fill="#fff"/>
+<text x="646" y="355" font-size="15" font-family="monospace" fill="#fff" text-anchor="end">GPIO4</text>
+<circle cx="660" cy="400" r="6" fill="#fff"/>
+<text x="646" y="405" font-size="15" font-family="monospace" fill="#fff" text-anchor="end">GPIO7</text>
+<circle cx="660" cy="450" r="6" fill="#fff"/>
+<text x="646" y="455" font-size="15" font-family="monospace" fill="#fff" text-anchor="end">GPIO6</text>
+<text x="565" y="650" font-size="13" fill="#c5d3ea" text-anchor="middle">on board · บนบอร์ด:</text>
+<text x="565" y="670" font-size="13" fill="#c5d3ea" text-anchor="middle">RGB LED GPIO48</text>
+<text x="565" y="690" font-size="13" fill="#c5d3ea" text-anchor="middle">BOOT GPIO0</text>
+<rect x="60" y="130" width="240" height="170" rx="12" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+<text x="180.0" y="160" font-size="18" font-weight="700" text-anchor="middle" fill="#1b1b1f">OLED 1.3" SH1106</text>
+<text x="180.0" y="182" font-size="13" text-anchor="middle" fill="#5d5e67">I²C 0x3C · screen · จอ</text>
+<rect x="60" y="540" width="240" height="220" rx="12" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="180.0" y="570" font-size="18" font-weight="700" text-anchor="middle" fill="#1b1b1f">VL53L0X (ToF)</text>
+<text x="180.0" y="592" font-size="13" text-anchor="middle" fill="#5d5e67">distance · วัดระยะ</text>
+<text x="180.0" y="610" font-size="13" text-anchor="middle" fill="#5d5e67">optional · ไม่ต่อก็ได้</text>
+<text x="290" y="195" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">VCC</text>
+<text x="290" y="220" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">GND</text>
+<text x="290" y="245" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">SDA</text>
+<text x="290" y="270" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">SCL</text>
+<text x="290" y="625" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">VIN</text>
+<text x="290" y="650" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">GND</text>
+<text x="290" y="675" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">SDA</text>
+<text x="290" y="700" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">SCL</text>
+<text x="290" y="725" font-size="15" font-family="monospace" text-anchor="end" fill="#1b1b1f">XSHUT</text>
+<path d="M330 190 L330 620" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M350 215 L350 645" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M370 240 L370 670" fill="none" stroke="#1565c0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M390 265 L390 695" fill="none" stroke="#f9a825" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M300 190 L330 190" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="330" cy="190" r="5" fill="#d32f2f"/>
+<path d="M300 215 L350 215" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="350" cy="215" r="5" fill="#212121"/>
+<path d="M300 240 L370 240" fill="none" stroke="#1565c0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="370" cy="240" r="5" fill="#1565c0"/>
+<path d="M300 265 L390 265" fill="none" stroke="#f9a825" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="390" cy="265" r="5" fill="#f9a825"/>
+<path d="M300 620 L330 620" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="330" cy="620" r="5" fill="#d32f2f"/>
+<path d="M300 645 L350 645" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="350" cy="645" r="5" fill="#212121"/>
+<path d="M300 670 L370 670" fill="none" stroke="#1565c0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="370" cy="670" r="5" fill="#1565c0"/>
+<path d="M300 695 L390 695" fill="none" stroke="#f9a825" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="390" cy="695" r="5" fill="#f9a825"/>
+<path d="M300 720 L420 720" fill="none" stroke="#6d4c41" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<path d="M330 350 L470 350" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="330" cy="350" r="5" fill="#d32f2f"/>
+<path d="M350 400 L470 400" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="350" cy="400" r="5" fill="#212121"/>
+<path d="M370 450 L470 450" fill="none" stroke="#1565c0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="370" cy="450" r="5" fill="#1565c0"/>
+<path d="M390 500 L470 500" fill="none" stroke="#f9a825" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="390" cy="500" r="5" fill="#f9a825"/>
+<path d="M300 720 L420 720 L420 550 L470 550" fill="none" stroke="#6d4c41" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<rect x="900" y="120" width="240" height="190" rx="12" fill="#fff3e0" stroke="#ef6c00" stroke-width="2"/>
+<text x="1020.0" y="150" font-size="18" font-weight="700" text-anchor="middle" fill="#1b1b1f">DHT11</text>
+<text x="1020.0" y="172" font-size="13" text-anchor="middle" fill="#5d5e67">temperature, humidity</text>
+<text x="1020.0" y="190" font-size="13" text-anchor="middle" fill="#5d5e67">อุณหภูมิ ความชื้น</text>
+<rect x="900" y="370" width="240" height="200" rx="12" fill="#f3e5f5" stroke="#6a1b9a" stroke-width="2"/>
+<text x="1020.0" y="400" font-size="18" font-weight="700" text-anchor="middle" fill="#1b1b1f">Light sensor (LDR)</text>
+<text x="1020.0" y="422" font-size="13" text-anchor="middle" fill="#5d5e67">เซ็นเซอร์แสง · 3V3 only!</text>
+<text x="1020.0" y="440" font-size="13" text-anchor="middle" fill="#5d5e67">optional · ไม่ต่อก็ได้</text>
+<rect x="900" y="610" width="240" height="160" rx="12" fill="#e0f7fa" stroke="#00838f" stroke-width="2"/>
+<text x="1020.0" y="640" font-size="18" font-weight="700" text-anchor="middle" fill="#1b1b1f">Output 2</text>
+<text x="1020.0" y="662" font-size="13" text-anchor="middle" fill="#5d5e67">relay / LED · รีเลย์ / LED</text>
+<text x="1020.0" y="680" font-size="13" text-anchor="middle" fill="#5d5e67">optional · ไม่ต่อก็ได้</text>
+<text x="910" y="225" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">+ / VCC</text>
+<text x="910" y="253" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">− / GND</text>
+<text x="910" y="281" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">DATA</text>
+<text x="910" y="490" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">VCC</text>
+<text x="910" y="515" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">GND</text>
+<text x="910" y="540" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">AO</text>
+<text x="910" y="695" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">IN</text>
+<text x="910" y="725" font-size="15" font-family="monospace" text-anchor="start" fill="#1b1b1f">GND</text>
+<path d="M740 220 L740 485" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M760 248 L760 720" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M900 220 L740 220" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="740" cy="220" r="5" fill="#d32f2f"/>
+<path d="M900 248 L760 248" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="760" cy="248" r="5" fill="#212121"/>
+<path d="M900 485 L740 485" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="740" cy="485" r="5" fill="#d32f2f"/>
+<path d="M900 510 L760 510" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="760" cy="510" r="5" fill="#212121"/>
+<path d="M900 720 L760 720" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="760" cy="720" r="5" fill="#212121"/>
+<path d="M660 250 L740 250" fill="none" stroke="#d32f2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="740" cy="250" r="5" fill="#d32f2f"/>
+<path d="M660 300 L760 300" fill="none" stroke="#212121" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="760" cy="300" r="5" fill="#212121"/>
+<path d="M660 350 L800 350 L800 276 L900 276" fill="none" stroke="#2e7d32" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M660 400 L820 400 L820 535 L900 535" fill="none" stroke="#8e24aa" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M660 450 L840 450 L840 690 L900 690" fill="none" stroke="#00838f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="40" y="820" font-size="15" fill="#1b1b1f">• OLED and VL53L0X share SDA/SCL · จอกับ VL53L0X ใช้ SDA/SCL ร่วมกัน</text>
+<text x="40" y="846" font-size="15" fill="#1b1b1f">• Sensors on 3V3, never 5 V · เซ็นเซอร์ใช้ไฟ 3V3 ห้ามต่อ 5V</text>
+<text x="40" y="872" font-size="15" fill="#1b1b1f">• ESP32-CAM: no wires to the hub, only 5 V ≥ 1 A · กล้องไม่ต้องต่อสายกับตัวหลัก แค่ไฟ 5V อย่างน้อย 1A</text>
 </svg>

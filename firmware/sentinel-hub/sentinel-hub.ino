@@ -2,7 +2,7 @@
 //
 // Wiring (see README):  OLED 1.3" SH1106 I2C: SDA GPIO8, SCL GPIO9, VCC 3V3
 //                       DHT11 module: DATA GPIO4, VCC 3V3
-//                       Microphone MAX4466: OUT GPIO5 (ADC1_CH4), VCC 3V3
+//                       VL53L0X ToF: I2C as the OLED, XSHUT GPIO15 (optional); light sensor AO: GPIO7
 //                       Outputs: on-board RGB LED, GPIO6 (relay or MOSFET input)
 //
 // Networking
@@ -13,9 +13,10 @@
 //
 // Security: every /api call except /api/info and /api/pair needs "Authorization: Bearer <token>".
 // A phone gets a token by sending the 6-digit pairing code shown on the OLED (hold BOOT to show it).
-// Pairing only works from the local network. Two servers run all the time:
+// Pairing only works from the local network, over HTTP. Two servers run all the time:
 //   port 80  HTTP  - home network and the hub's own Wi-Fi (fast, used for video at home)
-//   port 443 HTTPS - the port to forward on the router; self-signed certificate pinned by the app
+//   port 443 HTTPS - the port to forward on the router; self-signed certificate pinned by the app.
+//                    It serves the API without pairing and the Wi-Fi setup pages.
 // Repeated bad tokens lock the API for a minute (slows down guessing from the internet).
 //
 // Board: ESP32S3 Dev Module, USB CDC on boot enabled.
@@ -59,6 +60,12 @@ static PsramJsonAllocator psJson;
 #include <mbedtls/platform.h>
 #include <mbedtls/base64.h>
 #include "secrets.h"
+#ifndef SENTINEL_OTA_PASS
+#error "secrets.h has no SENTINEL_OTA_PASS: run tools/gen-secrets.sh again (it only adds what is missing)"
+#endif
+// Mozilla's root certificates, built into the core: outgoing HTTPS (weather, IQAir) checks the server.
+extern const uint8_t crtBundleStart[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t crtBundleEnd[] asm("_binary_x509_crt_bundle_end");
 #ifndef SENTINEL_CLOUD_HOST
 #define SENTINEL_CLOUD_HOST ""  // Google Home cloud link (cloud/ Worker); empty = off
 #define SENTINEL_CLOUD_KEY ""
@@ -2186,6 +2193,16 @@ static void drawOled() {
 static uint32_t badAuthWindow = 0, lockedUntil = 0;
 static int badAuthCount = 0;
 
+// True when the request carries a paired phone's token. No lockout counting: for optional extras only.
+static bool hasToken(httpd_req_t *req) {
+  char h[80];
+  if (httpd_req_get_hdr_value_str(req, "Authorization", h, sizeof(h)) != ESP_OK || strncmp(h, "Bearer ", 7)) return false;
+  Guard g;
+  if ((int32_t)(lockedUntil - millis()) > 0) return false;
+  for (auto &t : tokens) if (t.length() && t == (h + 7)) return true;
+  return false;
+}
+
 static bool authorized(httpd_req_t *req) {
   char h[80];
   {
@@ -2369,14 +2386,17 @@ static esp_err_t infoHandler(httpd_req_t *req) {
   d["fw"] = FW_VERSION;
   d["mac"] = WiFi.macAddress();
   d["configured"] = staConfigured;
-  d["pairing"] = pairingActive();
   d["tls"] = SENTINEL_TLS_SHA256;
-  d["loopMs"] = max(loopMaxShown, loopMaxMs);  // responsiveness check, no secrets
-  { char b[48]; snprintf(b, sizeof b, "held %lu ms by %s, wait %lu ms", (unsigned long)lockMaxMs, lockMaxTask, (unsigned long)lockWaitMaxMs); d["lock"] = b; }
-  { JsonArray u = d["ui"].to<JsonArray>(); for (int i = 0; i < uiLogN; i++) u.add(uiLog[i]); }
-  d["uptime"] = millis() / 1000;
   d["sensorOk"] = sensorReadAt && millis() - sensorReadAt < 10000;  // health only, no readings
-  d["heap"] = ESP.getFreeHeap();
+  // Diagnostics only for a paired phone: they hint when someone is at the desk.
+  if (hasToken(req)) {
+    d["pairing"] = pairingActive();
+    d["loopMs"] = max(loopMaxShown, loopMaxMs);
+    { char b[48]; snprintf(b, sizeof b, "held %lu ms by %s, wait %lu ms", (unsigned long)lockMaxMs, lockMaxTask, (unsigned long)lockWaitMaxMs); d["lock"] = b; }
+    { JsonArray u = d["ui"].to<JsonArray>(); for (int i = 0; i < uiLogN; i++) u.add(uiLog[i]); }
+    d["uptime"] = millis() / 1000;
+    d["heap"] = ESP.getFreeHeap();
+  }
   d["cloud"] = !SENTINEL_CLOUD_HOST[0] ? "off" : cloudUp ? "up" : "down";
   d["matter"] = matterUp ? (Matter.isDeviceCommissioned() ? "home" : "ready") : crashRun >= 3 ? "safe_mode" : "off";
   return sendJson(req, d);
@@ -2707,14 +2727,23 @@ button{background:#3d5f8f;color:#fff;border:0}</style></head><body>
 <script>fetch('/setup/scan').then(r=>r.json()).then(l=>{s.innerHTML=l.map(n=>`<option>${n.replace(/</g,'&lt;')}</option>`).join('')})</script>
 </body></html>)HTML";
 
+// The Wi-Fi setup pages answer only before the first setup, or for two minutes after BOOT is held
+// (the pairing window). Otherwise a page in the phone's browser could re-point the hub to another network.
+static bool setupOpen(httpd_req_t *req) {
+  if (!fromAp(req)) { sendError(req, "403 Forbidden", "join_hub_wifi_first"); return false; }
+  if (!staConfigured || pairingActive()) return true;
+  sendError(req, "403 Forbidden", "hold_boot_first");
+  return false;
+}
+
 static esp_err_t setupPageHandler(httpd_req_t *req) {
-  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  if (!setupOpen(req)) return ESP_OK;
   httpd_resp_set_type(req, "text/html");
   return httpd_resp_send(req, SETUP_PAGE, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t setupScanHandler(httpd_req_t *req) {
-  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  if (!setupOpen(req)) return ESP_OK;
   int n = WiFi.scanNetworks();
   JsonDocument d(&psJson);
   JsonArray a = d.to<JsonArray>();
@@ -2734,7 +2763,7 @@ static void urlDecode(char *s) {
 }
 
 static esp_err_t setupPostHandler(httpd_req_t *req) {
-  if (!fromAp(req)) return sendError(req, "403 Forbidden", "join_hub_wifi_first");
+  if (!setupOpen(req)) return ESP_OK;
   char body[256] = {0}, ssid[100] = {0}, pass[200] = {0};
   int n = httpd_req_recv(req, body, min((size_t)req->content_len, sizeof(body) - 1));
   if (n <= 0) return sendError(req, "400 Bad Request", "empty");
@@ -2960,7 +2989,10 @@ static void startHttp() {
     Serial.println("[https] start failed");
     return;
   }
-  for (size_t i = 3; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(https, &uris[i]);
+  // No setup pages and no pairing here: this is the port forwarded from the internet, and a router that
+  // rewrites the source address (NAT loopback) would make outside requests look like LAN ones.
+  for (size_t i = 3; i < sizeof(uris) / sizeof(uris[0]); i++)
+    if (uris[i].handler != pairHandler) httpd_register_uri_handler(https, &uris[i]);
   Serial.println("[https] listening on 443");
 }
 
@@ -3096,7 +3128,7 @@ static void iqairFetch(float lat, float lon) {
   char url[200];
   snprintf(url, sizeof(url), "https://api.airvisual.com/v2/nearest_city?lat=%.4f&lon=%.4f&key=%s", lat, lon, key);
   WiFiClientSecure tls;
-  tls.setInsecure();  // public, read-only data
+  tls.setCACertBundle(crtBundleStart, crtBundleEnd - crtBundleStart);
   HTTPClient http;
   http.setTimeout(8000);
   int code = http.begin(tls, url) ? http.GET() : -1;
@@ -3152,7 +3184,7 @@ static void weatherTask(void *) {
     }
     if (isnan(lat)) { Serial.println("[wx] no place"); have = false; continue; }
     WiFiClientSecure tls;
-    tls.setInsecure();  // public, read-only data
+    tls.setCACertBundle(crtBundleStart, crtBundleEnd - crtBundleStart);
     HTTPClient http;
     http.setTimeout(8000);
     char url[420];
@@ -3793,10 +3825,10 @@ void setup() {
   configTime(0, 0, "pool.ntp.org", "time.google.com");  // only works with internet
   tzOffset = prefs.getInt("tzoff", tzOffset);  // last offset learnt from the weather location (default UTC+7)
   applyTz(tzOffset);
-  // Firmware updates over the home network (arduino-cli upload -p <hub ip>), password = camera key.
+  // Firmware updates over the home network (arduino-cli upload -p <hub ip>), password = SENTINEL_OTA_PASS.
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
-  ArduinoOTA.setPassword(SENTINEL_CAM_KEY);
+  ArduinoOTA.setPassword(SENTINEL_OTA_PASS);  // its own secret: the camera board never holds it
   ArduinoOTA.onStart([] { histSaveNow = true; Guard g; wakeSrc = "ota"; wakeScreen(); oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tr); oled.drawStr(16, 36, "Updating..."); oledShow(); });
   ArduinoOTA.begin();
   xTaskCreatePinnedToCore(weatherTask, "weather", 12288, nullptr, 1, nullptr, 0);

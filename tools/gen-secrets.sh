@@ -37,6 +37,17 @@ if ! grep -q SENTINEL_TLS_CERT "$HUB"; then
   echo "added TLS identity to $HUB (sha256 $fp)"
 fi
 
+# Password for firmware updates over Wi-Fi (ArduinoOTA). Separate from the camera key, so a camera
+# board that is taken and read out cannot be used to flash the hub.
+if ! grep -q SENTINEL_OTA_PASS "$HUB"; then
+  {
+    echo
+    echo "// Password for firmware updates over the home network (Arduino IDE network port / arduino-cli -p <ip>)"
+    echo "#define SENTINEL_OTA_PASS \"$(rnd 24)\""
+  } >> "$HUB"
+  echo "added OTA password to $HUB"
+fi
+
 # Google Home cloud link (cloud/ Worker). Set the host after deploying the Worker; the key must match its HUB_KEY.
 if ! grep -q SENTINEL_CLOUD_KEY "$HUB"; then
   {

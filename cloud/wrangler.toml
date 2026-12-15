@@ -17,3 +17,6 @@ new_sqlite_classes = ["Hub"]
 #   LINK_CODE      code typed once on the "link account" page Google Home opens
 #   CLIENT_ID      OAuth client ID given to Google in the Developer Console
 #   CLIENT_SECRET  OAuth client secret given to Google in the Developer Console
+# Optional, for Report State (live values in Google Home):
+#   HG_KEY         HomeGraph service-account private key (PKCS#8 PEM)
+#   HG_EMAIL       that service account's email

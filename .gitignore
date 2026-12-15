@@ -15,9 +15,10 @@ android/.kotlin/
 .vscode/
 *.keystore
 *.jks
+keystore.properties
 android/app/release/
 # Personal notes and per-install keys/certificates
 plan.md
 RESUME.md
-review-gemini.md
+review-*.md
 cloud/*.pem

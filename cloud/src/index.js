@@ -280,7 +280,13 @@ export class Hub {
     const f = Object.fromEntries(await request.formData());
     let { client_id, client_secret } = f;
     const basic = request.headers.get("Authorization");
-    if (basic?.startsWith("Basic ")) [client_id, client_secret] = atob(basic.slice(6)).split(":");
+    if (basic?.startsWith("Basic ")) {
+      // RFC 6749 2.3.1: both parts are form-encoded, and only the first ":" separates them.
+      try {
+        const raw = atob(basic.slice(6)), i = raw.indexOf(":");
+        if (i >= 0) [client_id, client_secret] = [decodeURIComponent(raw.slice(0, i)), decodeURIComponent(raw.slice(i + 1))];
+      } catch { return json({ error: "invalid_client" }, 401); }
+    }
     if (!safeEqual(client_id, this.env.CLIENT_ID) || !safeEqual(client_secret, this.env.CLIENT_SECRET))
       return json({ error: "invalid_client" }, 401);
 
@@ -532,8 +538,10 @@ function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || !b) return false;
   const enc = new TextEncoder();
   const x = enc.encode(a), y = enc.encode(b);
-  if (x.length !== y.length) return false;
-  return crypto.subtle.timingSafeEqual(x, y);
+  // Compare over the secret's length whatever was sent, so the time says nothing about lengths.
+  const xp = new Uint8Array(y.length);
+  xp.set(x.subarray(0, y.length));
+  return crypto.subtle.timingSafeEqual(xp, y) && x.length === y.length;
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

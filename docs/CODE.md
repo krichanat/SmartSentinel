@@ -70,7 +70,11 @@
 - **HTTPS**
   - `httpd_ssl_start()` ใช้ใบรับรอง EC P-256 ที่ `tools/gen-secrets.sh` สร้างไว้
   - ค่า SHA-256 ของใบรับรองส่งไปใน `/api/info` และตอนจับคู่ (`"tls"`) ให้แอป pin ไว้
-  - หน้า setup Wi-Fi อยู่บน HTTP และใช้ได้เฉพาะคนที่ต่อ AP ของตัวหลัก (`fromAp()`)
+  - หน้า setup Wi-Fi อยู่บน HTTP และใช้ได้เฉพาะคนที่ต่อ AP ของตัวหลัก (`fromAp()`) และ `setupOpen()` เปิดให้เฉพาะตอนยังไม่เคยตั้ง Wi-Fi หรือช่วง 2 นาทีหลังกด BOOT ค้าง (`pairingActive()`)
+  - พอร์ต 443 ไม่ลงทะเบียน `/api/pair` และหน้า setup เพราะเป็นพอร์ตที่ forward ออกเน็ต (router ที่ทำ NAT loopback อาจทำให้คำขอจากข้างนอกดูเหมือนมาจาก LAN)
+- **`/api/info`** ไม่ต้องใช้ token แต่ส่งแค่ชื่อ, เวอร์ชัน, MAC, ลายนิ้วมือ TLS และสถานะสั้นๆ ค่าวินิจฉัย (`ui`, `lock`, `heap`, `loopMs`, `uptime`, `pairing`) ส่งเฉพาะเมื่อมี token ถูกต้อง (`hasToken()` ไม่นับเป็นการเดาผิด)
+- **OTA** ใช้ `SENTINEL_OTA_PASS` แยกจากคีย์กล้อง ถ้ามีคนแกะบอร์ดกล้องไปอ่าน flash ก็แฟลชตัวหลักไม่ได้ ถ้า `secrets.h` ยังไม่มีค่านี้ คอมไพล์จะ error บอกให้รัน `gen-secrets.sh` อีกครั้ง
+- **HTTPS ขาออก** (Open-Meteo, IQAir) ใช้ `setCACertBundle()` กับชุด root certificate ที่ติดมากับ core แทน `setInsecure()` คีย์ IQAir จึงไม่หลุดให้คนดักกลางทาง
 
 ### จอ OLED (`drawOled()`)
 - วนหน้าอัตโนมัติ: อุณหภูมิ/ความชื้น → อุปกรณ์ → เครือข่าย → Google Home
@@ -165,6 +169,8 @@
   - **pin ใบรับรอง**: ถ้าเป็น `https` จะใช้ `pinnedFactory(pin)` เป็น `X509TrustManager` ที่คำนวณ SHA-256 ของใบรับรองจากเซิร์ฟเวอร์ แล้วเทียบกับค่าที่จำไว้ตอนจับคู่ ถ้าไม่ตรงจะตัดการเชื่อมต่อทันที **ก่อน** ส่ง token
   - hostname verifier ยอมทุกชื่อ เพราะชื่อเปลี่ยนได้ (DDNS/IP) ตัวยืนยันจริงคือลายนิ้วมือ
   - `publicTls = true` (ทางคลาวด์): ใช้การตรวจใบรับรองปกติของ Android เพราะ Worker มีใบรับรองสาธารณะ
+  - ทุกคำขอ รวมถึง `history()` สร้างจาก `SentinelApi` ตัวเดียวกันที่ส่ง `publicTls` ตามเส้นทาง
+  - `remoteUrl()` บังคับ `https://` เสมอ แม้ผู้ใช้จะพิมพ์ `http://` มา token จึงไม่วิ่งออกเน็ตแบบไม่เข้ารหัส
 - **`SettingsStore.kt`**: DataStore เก็บที่อยู่ในบ้าน, ที่อยู่นอกบ้าน, token, MAC, `tlsPin` และสวิตช์ต่างๆ
 - **`HubDiscovery.kt`**: ใช้ `NsdManager` หา `_sentinel._tcp`
   - API 34 ขึ้นไปใช้ `registerServiceInfoCallback`
@@ -185,7 +191,6 @@
 ### หน้าใหม่
 - **ที่มาของดีไซน์:**
   - สรุปคู่มือ Google ทุกหน้าที่ใช้อยู่ใน `docs/design/notes.md`
-  - แบบที่เลือกใช้ (A ทั้ง 3 หัวข้อ) อยู่ใน `docs/design/moodboard.html`
 - **โครงแอป** (`AppNav.kt`):
   - มี 3 แท็บ: หน้าหลัก, กิจกรรม, ตั้งค่า (แบบ Google Home)
   - กล้องกับอุปกรณ์เป็นหน้าที่เปิดจากการ์ด

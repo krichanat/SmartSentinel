@@ -15,7 +15,8 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 > **New here? Follow [docs/INSTALL.en.md](docs/INSTALL.en.md)** ([ไทย](docs/INSTALL.md)): a step-by-step guide from buying parts to Google Home, written for beginners.
 
 ```
- phone ──(away: HTTPS, forwarded port e.g. 8443)──► router ──► hub :443
+ phone ──(away: HTTPS)──► Cloudflare Worker ◄──(outgoing wss from the hub)── hub
+ phone ──(away: HTTPS, forwarded port e.g. 8443, optional)──► router ──► hub :443
  phone ──(home: HTTP :80 / mDNS sentinel.local)────────────────► hub :80
                                 hub access point "SmartSentinel-XXXX" 192.168.4.1
                                           │  (the hub's own Wi-Fi)
@@ -84,7 +85,7 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
   - indoor next to outdoor;
   - highest, lowest and average.
 - **Camera** (opened from its card): live view, snapshot, flip and mirror, resolution.
-- **Devices** (opened from Home): RGB LED colour, two GPIO outputs, camera light, Google Home.
+- **Devices** (opened from Home): RGB LED colour, the GPIO 6 output, camera light, Google Home.
 - **Activity:** alert limits and history.
 - **Settings:** hub screen, weather location, AOD, brightness calibration, connection, notifications, language, and a demo mode that needs no hardware.
 
@@ -97,7 +98,9 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 - Each phone gets a long random token.
 - Remote access uses HTTPS, and the app pins the certificate it saw when pairing.
 - After too many failed tokens the hub locks for 60 s and notifies the app.
-- OTA updates work on the LAN only and are password protected.
+- OTA updates work on the LAN only, with their own password (`SENTINEL_OTA_PASS`, which the camera never holds).
+- The Wi-Fi setup page answers only before the first setup, or for 2 minutes after BOOT is held. Pairing is never served on the HTTPS port.
+- Outgoing HTTPS (weather, IQAir) checks the server certificate against the built-in root store.
 
 ## Repository layout
 
@@ -146,13 +149,13 @@ The short version for people who have done this before. Beginners: use [docs/INS
    HUB="esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB"
    $A compile -b "$HUB" --output-dir firmware/sentinel-hub/build firmware/sentinel-hub
    $A upload  -b "$HUB" -p /dev/ttyACM0 --input-dir firmware/sentinel-hub/build firmware/sentinel-hub
-   # later updates over Wi-Fi (same LAN): -p <hub IP>, password = SENTINEL_CAM_KEY
+   # later updates over Wi-Fi (same LAN): -p <hub IP>, password = SENTINEL_OTA_PASS
 
    $A compile -b esp32:esp32:esp32cam --output-dir firmware/sentinel-cam/build firmware/sentinel-cam
    $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
    ```
 
-4. **Build the Android app** (JDK 17 or later). Download the Google Home APIs SDK first (`tools/get-home-sdk.sh`); the build needs it. Use a release build to judge smoothness; debug Compose builds are much slower:
+4. **Build the Android app** (JDK 17 or later). Download the Google Home APIs SDK first (`tools/get-home-sdk.sh`); the build needs it. It also needs the Android SDK with platform 37 (minor 2): open `android/` once in Android Studio, or set `ANDROID_HOME` / write `sdk.dir` in `android/local.properties`. Use a release build to judge smoothness; debug Compose builds are much slower:
 
    ```bash
    tools/get-home-sdk.sh
@@ -221,7 +224,7 @@ The hub is a **Matter** device over Wi-Fi with four endpoints: temperature senso
 
 - The hub keeps an outgoing WebSocket (wss) open to the Worker, so no port forwarding is needed. It sends its state when something changes and answers commands.
 - The same socket carries the app's **remote access**. The app calls `https://<worker>/api/...` with its own token; the Worker forwards only the read and control calls (`info`, `state`, `events`, `history`, `camera/snapshot`, `camera/control`, `output`, `thresholds`, `ghome`, `display`) and never pairing, Wi-Fi setup or the MJPEG stream. The hub checks the token itself with the same lockout as on the LAN, and the Worker blocks an address for 15 minutes after 10 wrong tokens in 10 minutes. Through the Worker the camera is a still every second, and the app polls every 3 s (15 s in the background) to stay well inside the free plan.
-- The Worker does OAuth account linking (one-time link code), and Google's SYNC / QUERY / EXECUTE / DISCONNECT intents. Google sees: desk climate, outdoor air (PM2.5, temperature, humidity), the screen, the RGB light and the two outputs.
+- The Worker does OAuth account linking (one-time link code), and Google's SYNC / QUERY / EXECUTE / DISCONNECT intents. Google sees: desk climate, outdoor air (PM2.5, temperature, humidity), the screen, the RGB light and the GPIO 6 output.
 
 Setup:
 
@@ -252,6 +255,7 @@ While the app is unverified only test users (up to 100) can connect; anyone else
 ## Documentation
 
 - [docs/INSTALL.en.md](docs/INSTALL.en.md) / [docs/INSTALL.md](docs/INSTALL.md): step-by-step install, remote access and Google Home, for beginners.
+- [SECURITY.md](SECURITY.md): how to report a security problem.
 - [docs/USER-GUIDE.md](docs/USER-GUIDE.md): user guide in Thai. Covers every screen, the hub menu and troubleshooting.
 - [docs/CODE.md](docs/CODE.md): code walkthrough in Thai. Covers firmware, app and Worker.
 - [README.th.md](README.th.md): this page in Thai, as a setup checklist.

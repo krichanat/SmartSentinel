@@ -195,6 +195,7 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
 6. ให้มือถือกลับไปต่อ Wi-Fi บ้านตามเดิม
 
 - Wi-Fi บ้านต้องเป็น **2.4 GHz** (ESP32 ไม่รองรับ 5 GHz)
+- **จะเปลี่ยน Wi-Fi บ้านทีหลัง:** กดปุ่ม BOOT ค้าง 1 วินาทีก่อน แล้วทำข้อ 2–4 ภายใน 2 นาที (หลังตั้งครั้งแรกแล้ว หน้าตั้งค่าจะเปิดเฉพาะช่วงนี้ กันคนอื่นมาแอบเปลี่ยน) หรือพิมพ์ `wifi ชื่อ รหัส` ใน Serial Monitor
 - เวลาบนจอตั้งตามโซนเวลาของตำแหน่งที่บ้านเองอัตโนมัติ
 - ตัวหลักเปิด Wi-Fi ของตัวเองไว้ตลอด เพราะกล้องต้องใช้ และถ้าเน็ตบ้านล่มแอปก็ยังต่อผ่านทางนี้ได้
 
@@ -280,7 +281,7 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
 
 ### ทาง B: Port forward ที่ router
 
-1. **ล็อกไอพีให้ตัวหลัก:** เข้าหน้าตั้งค่า router (ส่วนใหญ่ `192.168.1.1` หรือ `192.168.0.1` ดูที่สติกเกอร์ใต้ router) หาเมนู *DHCP / Static IP / Address Reservation* เลือกอุปกรณ์ที่ MAC ตรงกับตัวหลัก (ดู MAC ได้ที่แอป **ตั้งค่า → ตัวหลัก** หรือพิมพ์ `status` ใน Serial Monitor) แล้วจองไอพีไว้
+1. **ล็อกไอพีให้ตัวหลัก:** เข้าหน้าตั้งค่า router (ส่วนใหญ่ `192.168.1.1` หรือ `192.168.0.1` ดูที่สติกเกอร์ใต้ router) หาเมนู *DHCP / Static IP / Address Reservation* ดูไอพีของตัวหลักในแอปที่ **ตั้งค่า → ตัวหลัก** (บรรทัดที่ขึ้นว่า `เฟิร์มแวร์ … · 192.168.x.x · …`) แล้วในรายการอุปกรณ์ของ router เลือกอุปกรณ์ที่มีไอพีนั้น กดจองไอพีไว้ (ถ้าอยากดู MAC ให้พิมพ์ `status` ใน Serial Monitor)
 2. **Port forward:** เมนู *Port Forwarding / Virtual Server / NAT* เพิ่มรายการ:
    - พอร์ตภายนอก `8443` โปรโตคอล TCP
    - ไอพีภายใน = ไอพีของตัวหลักที่จองไว้
@@ -313,7 +314,8 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
    2. กด **Create a project** ตั้งชื่ออะไรก็ได้
    3. กด **Add Matter integration** แล้วกด Next จนถึงหน้าข้อมูลอุปกรณ์
    4. ใส่ **Vendor ID** = `0xFFF1` และ **Product ID** = `0x8000` เลือกประเภทอุปกรณ์ แล้วกด **Save**
-3. ในแอป Smart Sentinel: หน้าหลัก → การ์ดอุปกรณ์ → **Google Home** → **เพิ่มลง Google Home**
+3. ในแอป Smart Sentinel: **ตั้งค่า → Google Home → เพิ่มลง Google Home**
+   (ปุ่ม **เชื่อม Google Home** บนหน้าหลักเป็นของข้อ 10.3 คนละอย่างกัน)
 4. ทำตามหน้าจอของ Google จนเสร็จ (เลือกบ้านและห้อง)
 5. **สำเร็จ** เมื่อเห็นอุปกรณ์ 4 ตัวในแอป Google Home และสั่ง "Hey Google ปิดไฟ" ได้
 
@@ -349,13 +351,13 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
 1. เปิด <https://console.cloud.google.com> เลือกโปรเจกต์เดียวกับข้อ 2 (ชื่อเดียวกัน)
 2. **APIs & Services → Library** ค้นหา `HomeGraph API` กด **Enable**
 3. **IAM & Admin → Service Accounts → Create service account** ตั้งชื่อ เช่น `homegraph` ไม่ต้องให้ role กด Done
-4. ในเทอร์มินัล สร้างกุญแจ:
+4. ในเทอร์มินัล**ที่โฟลเดอร์ `SmartSentinel/cloud`** (ที่เดียวกับข้อ 9 ทาง A) สร้างกุญแจ:
    ```bash
-   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout cloud/.homegraph-key.pem -out cloud/homegraph-cert.pem -subj /CN=homegraph
+   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -keyout .homegraph-key.pem -out homegraph-cert.pem -subj /CN=homegraph
    ```
    (git ตั้งไว้ให้ไม่เก็บสองไฟล์นี้)
-5. กลับไปที่ service account ที่สร้าง → แท็บ **Keys → Add key → Upload existing key** เลือกไฟล์ `cloud/homegraph-cert.pem`
-6. ใส่ให้ Worker (ในโฟลเดอร์ `cloud`):
+5. กลับไปที่ service account ที่สร้าง → แท็บ **Keys → Add key → Upload existing key** เลือกไฟล์ `SmartSentinel/cloud/homegraph-cert.pem`
+6. ใส่ให้ Worker (ยังอยู่ในโฟลเดอร์ `SmartSentinel/cloud`):
    ```bash
    npx wrangler secret put HG_KEY < .homegraph-key.pem
    npx wrangler secret put HG_EMAIL
@@ -392,14 +394,14 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
 ถ้าอยากได้ตัวเลขแบบ AirVisual:
 1. สมัคร Community plan ฟรีที่ <https://dashboard.iqair.com>
 2. ไปที่ **API → Create key** แล้วคัดลอกคีย์
-3. ในแอป: **ตั้งค่า → หน้าจอตัวหลัก** เลื่อนลงไปที่ **คีย์ IQAir** แล้ววางคีย์
+3. ในแอป: **ตั้งค่า → หน้าจอตัวหลัก → สภาพอากาศ → คีย์ IQAir** แล้ววางคีย์
 4. **สำเร็จ** เมื่อการ์ด PM2.5 ขึ้นว่ามาจาก IQAir
 
 ## 12. อัปเดตเฟิร์มแวร์ภายหลัง
 
 ไม่ต้องเสียบสาย ถ้าคอมอยู่ใน Wi-Fi เดียวกับตัวหลัก:
 1. Arduino IDE → **Tools → Port** จะมีพอร์ตเครือข่ายชื่อ `smartsentinel` เลือกอันนั้น
-2. กด Upload ถ้าถามรหัสผ่าน ให้ใช้ค่า `SENTINEL_CAM_KEY` ในไฟล์ `secrets.h`
+2. กด Upload ถ้าถามรหัสผ่าน ให้ใช้ค่า `SENTINEL_OTA_PASS` ในไฟล์ `firmware/sentinel-hub/secrets.h`
 
 อัปเดตผ่านเน็ตจากนอกบ้านไม่ได้ (ตั้งใจให้เป็นแบบนั้นเพื่อความปลอดภัย)
 
@@ -430,6 +432,7 @@ ESP32-CAM ไม่มีช่อง USB ต้องใช้ตัวแป�
 - **ห้ามแชร์ไฟล์ `secrets.h`, `cloud/.secrets.env`, `cloud/.homegraph-key.pem` และไฟล์ `.bin` ที่คอมไพล์เอง** เพราะมีรหัสลับของบ้านคุณฝังอยู่ ไฟล์พวกนี้ถูกกันไม่ให้เข้า git แล้ว
 - หน้า Releases มีแค่ไฟล์แอป (.apk) ไม่มีเฟิร์มแวร์ เพราะเฟิร์มแวร์ต้องมีรหัสลับของแต่ละบ้าน ทุกคนต้องคอมไพล์เอง
 - อย่า forward พอร์ต 80 หรือ 3232 (OTA) ออกเน็ต
+- ถ้าเคยติดตั้งเวอร์ชันก่อนหน้า: รัน `tools/gen-secrets.sh` อีกครั้ง มันจะเติมแค่ `SENTINEL_OTA_PASS` ที่ยังไม่มี รหัสอื่นไม่เปลี่ยน
 - ถ้าคิดว่ารหัสหลุด: รัน `tools/gen-secrets.sh` ใหม่หลังลบ `firmware/*/secrets.h` แฟลชใหม่ทั้งสองบอร์ด จับคู่แอปใหม่ และใส่ `HUB_KEY` ใหม่ให้ Worker
 
 ต่อจากนี้ อ่านวิธีใช้งานทุกหน้าได้ที่ [USER-GUIDE.md](USER-GUIDE.md)
