@@ -134,7 +134,7 @@ Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wi
 
 The short version for people who have done this before. Beginners: use [docs/INSTALL.en.md](docs/INSTALL.en.md).
 
-1. **Generate the secrets.** This creates the hub AP password, the camera key and the HTTPS certificate, written to `firmware/*/secrets.h`, which git ignores. Run it once per installation:
+1. **Generate the secrets.** This creates the hub AP password, the camera key, the HTTPS certificate, the OTA password and the cloud key, written to `firmware/*/secrets.h`, which git ignores. Run it once per installation:
 
    ```bash
    tools/gen-secrets.sh

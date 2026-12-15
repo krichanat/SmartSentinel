@@ -77,7 +77,7 @@
 - **HTTPS ขาออก** (Open-Meteo, IQAir) ใช้ `setCACertBundle()` กับชุด root certificate ที่ติดมากับ core แทน `setInsecure()` คีย์ IQAir จึงไม่หลุดให้คนดักกลางทาง
 
 ### จอ OLED (`drawOled()`)
-- วนหน้าอัตโนมัติ: อุณหภูมิ/ความชื้น → อุปกรณ์ → เครือข่าย → Google Home
+- วนหน้าอัตโนมัติ: หน้าหลัก → สภาพอากาศ → PM2.5 → เครือข่าย → Google Home (หน้า Google Home มีเฉพาะตอนเลือกอุปกรณ์ไว้ `pageCount()` จึงเป็น 4 หรือ 5)
 - หน้าที่สำคัญกว่าจะแทรกขึ้นมาก่อน:
   - รหัสจับคู่ ตอนกำลังจับคู่
   - ชื่อและรหัส Wi-Fi สำหรับตั้งค่า ตอนยังไม่ได้ตั้ง Wi-Fi บ้าน
@@ -260,8 +260,8 @@
 - **`devices/`**: `SegmentedListItem` + สวิตช์ และตัวเลือกสีไฟ RGB ด้วย `FilledIconToggleButton`
 - **`alerts/AlertsScreen.kt`**: `RangeSlider` ตั้งช่วงอุณหภูมิ/ความชื้น และประวัติ event
 - **`settings/`**: จับคู่, ที่อยู่ในบ้าน/นอกบ้าน, แจ้งเตือน, รูปลักษณ์ (สีแบบไดนามิก, สี, ภาษาผ่าน `LocaleManager` ของ API 33 ตัวเลือกเดียวเป็น radio ในหน้าต่างตามแนวทาง settings ของ Android) และหน้า `PairScreen`
-- **`settings/HubDisplayScreen.kt`**: หน้า "จอของตัวหลัก", `AodScreen` และ `HubWeatherScreen` (route `HubDisplayRoute`, `AodRoute`, `HubWeatherRoute`)
-  - ทำตาม Android settings guidelines: ภาพประกอบด้านบน (`OledPreview` วาดด้วย Text ตัวอักษร monospace สีขาวบนดำ สัดส่วน 2:1 เท่าจอ), `MainSwitch` (สวิตช์หลักทั้งแถว `toggleable` role Switch), กลุ่มมีหัวข้อ, `Footer` ใต้เส้นแบ่ง
+- **`settings/HubDisplayScreen.kt`**: หน้า "หน้าจอตัวหลัก", `AodScreen` และ `HubWeatherScreen` (route `HubDisplayRoute`, `AodRoute`, `HubWeatherRoute`)
+  - ทำตาม Android settings guidelines: ภาพประกอบด้านบน (`OledMirror` วาดภาพจริงจากจอของตัวหลักทีละพิกเซลด้วย `Canvas` ส่วนโหมดเดโมไม่มีจอจริงให้คัดลอก จึงใช้ `OledPreview` ที่จำลองด้วยตัวอักษร monospace สีขาวบนดำ สัดส่วน 2:1 เท่าจอ), `MainSwitch` (สวิตช์หลักทั้งแถว `toggleable` role Switch), กลุ่มมีหัวข้อ, `Footer` ใต้เส้นแบ่ง
   - `ChoiceDialog`: radio dialog ของ Android แตะแล้วเลือกและปิดทันที ตัวเลือกอยู่ใน `SLEEP_CHOICES`, `HAND_CHOICES`, `PAGE_CHOICES`, `AOD_OFF_CHOICES` ถ้าค่าปัจจุบันไม่อยู่ในรายการ (ตั้งจากที่อื่น) จะใส่เพิ่มให้เห็น
   - `WakeSheet`: ModalBottomSheet วาดแถบระยะด้วย `Canvas` (ระยะที่ตั้ง = สี primary, ค่าที่วัดได้ = เส้น tertiary) ค่าอัปเดตตามรอบ poll ของแอป (2 วิ)
   - ขั้นสูง: `advanced` เก็บใน `rememberSaveable` กางในหน้าเดิม

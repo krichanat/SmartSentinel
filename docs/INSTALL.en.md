@@ -109,7 +109,7 @@ After step 8 everything works at home. Steps 9 and 10 are extras.
    ```
    **It worked** when it prints `wrote firmware/sentinel-hub/secrets.h` and `wrote firmware/sentinel-cam/secrets.h`.
 
-This creates the hub's Wi-Fi password, the camera key and the HTTPS certificate, different for every home.
+This creates the hub's Wi-Fi password, the camera key, the HTTPS certificate, the OTA password and the cloud key, different for every home.
 - **Never share `secrets.h` or upload it anywhere.** Git already ignores it.
 - Run it once. Running it again makes new secrets; you then have to re-flash both boards and pair the app again.
 
