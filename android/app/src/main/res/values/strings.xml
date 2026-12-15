@@ -405,4 +405,22 @@
     <string name="power_tof_hint">In the power menu, a hand held this close to the distance sensor counts like holding the light sensor. Farther means you need not come so close; too far and someone walking by could start it.</string>
     <string name="cm_value">%1$d cm</string>
     <string name="gh_settings_desc">Add the hub to Google Home</string>
+
+    <!-- Appearance: dynamic colour and the system picker's basic colours (AOSP ThemePicker names) -->
+    <string name="section_appearance">Appearance</string>
+    <string name="dynamic_color">Dynamic color</string>
+    <string name="dynamic_color_desc">Use colors from your wallpaper</string>
+    <string name="palette">Color</string>
+    <string name="palette_locked">Turn off dynamic color to choose a color</string>
+    <string name="palette_baseline">Material baseline</string>
+    <string name="palette_red">Red</string>
+    <string name="palette_orange">Orange</string>
+    <string name="palette_yellow">Yellow</string>
+    <string name="palette_green">Green</string>
+    <string name="palette_blue">Blue</string>
+    <string name="palette_purple">Purple</string>
+    <string name="palette_magenta">Magenta</string>
+    <string name="palette_monochrome">Monochromatic</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="section_about">About</string>
 </resources>

@@ -18,11 +18,12 @@ fun eventTitle(context: Context, type: String, active: Boolean): String = contex
     }
 )
 
-fun eventBody(context: Context, type: String, value: Double): String = when (type) {
+/** Second line of an event; empty when there is nothing to add (a fault that has cleared needs no advice). */
+fun eventBody(context: Context, type: String, value: Double, active: Boolean = true): String = when (type) {
     "temp_high", "temp_low" -> context.getString(R.string.ev_value_temp, value)
     "hum_high", "hum_low" -> context.getString(R.string.ev_value_hum, value)
-    "sensor_fault" -> context.getString(R.string.ev_body_sensor)
-    "camera_offline" -> context.getString(R.string.ev_body_camera)
+    "sensor_fault" -> if (active) context.getString(R.string.ev_body_sensor) else ""
+    "camera_offline" -> if (active) context.getString(R.string.ev_body_camera) else ""
     "paired" -> context.getString(R.string.ev_body_paired)
     "auth_lock" -> context.getString(R.string.ev_body_auth_lock)
     else -> ""

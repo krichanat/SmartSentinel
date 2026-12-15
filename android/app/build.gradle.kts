@@ -18,7 +18,7 @@ android {
         // Android 13: the oldest device in the house.
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         versionName = "1.0.0"
     }
 
@@ -66,6 +66,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     // 1.6 alpha: Google's Material 3 navigation transitions (FadeThrough / HorizontalSharedAxis NavigationTransitions).
     implementation("androidx.compose.material3:material3:1.6.0-alpha02")
+    // Material Color Utilities (Google's colour library) ships inside Material Components: used to build
+    // the colour schemes of the preset palettes the same way the system wallpaper picker does.
+    implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.material3.adaptive:adaptive:1.3.0")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")

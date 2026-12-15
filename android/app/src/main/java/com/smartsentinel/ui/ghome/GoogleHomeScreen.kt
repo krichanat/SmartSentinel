@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.ghome
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -247,6 +248,7 @@ internal fun HubNames(devices: List<HomeDevice>, hub: List<HubHomeName>, onSave:
                 append(stringResource(if (h == null) R.string.gh_names_sending else R.string.gh_names_on_screen))
             }
             SegmentedListItem(
+                colors = segmentedItemColors(),
                 onClick = { editing = d },
                 shapes = ListItemDefaults.segmentedShapes(i, devices.size),
                 modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),

@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,7 +54,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartsentinel.R
@@ -72,7 +73,6 @@ import com.smartsentinel.ui.alertLabel
 import com.smartsentinel.ui.components.AppScaffold
 import com.smartsentinel.ui.components.LinkChip
 import com.smartsentinel.ui.components.containerTransform
-import com.smartsentinel.ui.components.linkText
 import com.smartsentinel.ui.devices.HomeDevicesList
 import com.smartsentinel.ui.devices.HubOutputsList
 import com.smartsentinel.ui.ghome.GoogleHomeConnect
@@ -88,17 +88,20 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
- * Home, laid out like Google's Pixel Weather detail screen (M3 Expressive), the closest Google app to
- * "readings of one place":
- *  1. the room temperature as the single large focal point, its status in words, and the other
- *     readings in one line under it (Pixel Weather: temperature, condition, feels like, high/low);
+ * Home, laid out after Google's Pixel Weather (M3 Expressive), the closest Google app to "readings of
+ * one place", following the M3 guidelines it is built on:
+ *  1. the room temperature as the one large focal point, on the background rather than in a card
+ *     (M3 cards: "Don't force content into cards when spacing, headlines, or dividers would create a
+ *     simpler visual hierarchy"; spacing: give the most important content generous space);
  *  2. a warning card in the error container, only while something is wrong;
  *  3. a one-sentence insight (Pixel Weather's "Weather insight");
- *  4. the last 24 hours as a row of values (its hourly forecast card);
- *  5. one full-width card per other reading;
+ *  4. the last 24 hours as a row of values (its hourly card), opening on "Now";
+ *  5. humidity and PM2.5 as two tiles side by side (its detail tiles);
  *  6. the camera as a large media card (Google Home's camera card), the app's one container transform;
  *  7. devices, with Google Home's own devices and the connect button.
- * M3 feed layout: one column on phones (cards fill the width), more columns from about 720dp.
+ * Cards use surface bright on the surface-container background so they read as raised in both themes.
+ * The connection state is the chip under the temperature (tappable), so the app bar has no subtitle here.
+ * Feed layout: one column on phones (cards fill the width, 16dp margins), more columns from about 720dp.
  * Every item has a key and a content type so the grid can reuse and skip items.
  */
 @Composable
@@ -114,7 +117,7 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
         while (hasState) { vm.refreshDay(); delay(5 * 60_000L) }  // the hub stores a point every 5 minutes
     }
 
-    AppScaffold(title = stringResource(R.string.app_name), subtitle = linkText(link)) { padding ->
+    AppScaffold(title = stringResource(R.string.app_name)) { padding ->
         val st = state
         if (st == null) {
             NoHub(link, padding, onPair = nav::pair, onDemo = { vm.setDemo(true) })
@@ -131,8 +134,7 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
             item(key = "hero", contentType = "hero", span = { GridItemSpan(maxLineSpan) }) {
-                Hero(st.sensor.temperature, st.sensor.humidity, st.thresholds, st.weather, link,
-                    onOpen = { nav.history(Metric.TEMP.key) }, onLink = { nav.tab(SettingsRoute) })
+                Hero(st.sensor.temperature, st.sensor.humidity, st.thresholds, st.weather, link, onLink = { nav.tab(SettingsRoute) })
             }
             if (st.alerts.isNotEmpty()) item(key = "alerts", contentType = "alerts", span = { GridItemSpan(maxLineSpan) }) {
                 AlertCard(st.alerts) { nav.tab(AlertsRoute) }
@@ -144,8 +146,12 @@ fun HomeScreen(vm: SentinelViewModel, nav: Nav) {
                     HourlyRow(Metric.TEMP, hours, Metric.TEMP.normalRange(st))
                 }
             }
-            item(key = "hum", contentType = "reading") { MetricCard(Metric.HUM, st.sensor.humidity, st.thresholds, null) { nav.history(Metric.HUM.key) } }
-            item(key = "pm", contentType = "reading") { MetricCard(Metric.PM, st.air?.pm25, st.thresholds, st.air) { nav.history(Metric.PM.key) } }
+            item(key = "tiles", contentType = "tiles") {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MetricTile(Metric.HUM, st.sensor.humidity, st.thresholds, null, Modifier.weight(1f).fillMaxHeight()) { nav.history(Metric.HUM.key) }
+                    MetricTile(Metric.PM, st.air?.pm25, st.thresholds, st.air, Modifier.weight(1f).fillMaxHeight()) { nav.history(Metric.PM.key) }
+                }
+            }
             item(key = "camera", contentType = "camera") { CameraCard(vm, st.camera, onOpen = nav::camera) }
             item(key = "devices", contentType = "devices") {
                 ReadingCard(Icons.Filled.ToggleOn, stringResource(R.string.card_devices)) {
@@ -194,33 +200,26 @@ private fun NoHub(link: Link, padding: PaddingValues, onPair: () -> Unit, onDemo
 }
 
 /**
- * The top of the screen: room temperature in emphasized display type with tabular figures, the status
- * with an icon, then humidity and the outdoor temperature in one quiet line, and the connection chip.
+ * The top of the screen, left-aligned on the background like Pixel Weather's current conditions: the
+ * status with an icon, the room temperature in emphasized display type with tabular figures, humidity
+ * and the outdoor temperature in one quiet line, then the connection chip.
  */
 @Composable
-private fun Hero(temp: Double?, hum: Double?, th: Thresholds, weather: Weather, link: Link, onOpen: () -> Unit, onLink: () -> Unit) {
+private fun Hero(temp: Double?, hum: Double?, th: Thresholds, weather: Weather, link: Link, onLink: () -> Unit) {
     val range = th.tempLow..th.tempHigh
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(
-            onClick = onOpen,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (temp != null) StatusLine(Metric.TEMP, temp, range, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    temp?.let { Metric.TEMP.format(it) + "°" } ?: "--",
-                    style = MaterialTheme.typography.displayLargeEmphasized.tabular(),
-                )
-                val line = listOfNotNull(
-                    stringResource(R.string.in_room),
-                    hum?.let { stringResource(R.string.humidity) + " " + Metric.HUM.format(it) + "%" },
-                    weather.temp?.let { stringResource(R.string.outside_temp, "%.0f".format(it)) },
-                ).joinToString(" · ")
-                Text(line, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)) {
+        if (temp != null) StatusLine(Metric.TEMP, temp, range, style = MaterialTheme.typography.titleMedium)
+        Text(
+            temp?.let { Metric.TEMP.format(it) + "°" } ?: "--",
+            style = MaterialTheme.typography.displayLargeEmphasized.tabular(),
+        )
+        val line = listOfNotNull(
+            stringResource(R.string.in_room),
+            hum?.let { stringResource(R.string.humidity) + " " + Metric.HUM.format(it) + "%" },
+            weather.temp?.let { stringResource(R.string.outside_temp, "%.0f".format(it)) },
+        ).joinToString(" · ")
+        Text(line, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
         LinkChip(link, onLink)
     }
 }
@@ -261,6 +260,14 @@ private fun InsightCard(change: Double) {
     }
 }
 
+/**
+ * Card colour on the surface-container background: surface bright, the surface role that is lighter
+ * than the background in both light and dark themes, so cards always read as raised (plain surface
+ * is darker than the background in dark theme and made the cards look like holes).
+ */
+@Composable
+private fun cardColors() = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright)
+
 /** Full-width card with a small header, the pattern of Pixel Weather's detail cards. */
 @Composable
 private fun ReadingCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
@@ -271,22 +278,23 @@ private fun ReadingCard(icon: androidx.compose.ui.graphics.vector.ImageVector, t
             content()
         }
     }
-    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    if (onClick != null) Card(onClick = onClick, colors = colors, modifier = Modifier.fillMaxWidth()) { body() }
-    else Card(colors = colors, modifier = Modifier.fillMaxWidth()) { body() }
+    if (onClick != null) Card(onClick = onClick, colors = cardColors(), modifier = Modifier.fillMaxWidth()) { body() }
+    else Card(colors = cardColors(), modifier = Modifier.fillMaxWidth()) { body() }
 }
 
-/** One reading: value now in emphasized type and its status with an icon. Opens its detail page. */
+/** One reading as a half-width tile (Pixel Weather's detail tiles): value, unit, status. Opens its page. */
 @Composable
-private fun MetricCard(metric: Metric, value: Double?, th: Thresholds, air: Air?, onOpen: () -> Unit) {
+private fun MetricTile(metric: Metric, value: Double?, th: Thresholds, air: Air?, modifier: Modifier, onOpen: () -> Unit) {
     val range = when (metric) { Metric.TEMP -> th.tempLow..th.tempHigh; Metric.HUM -> th.humLow..th.humHigh; Metric.PM -> null }
-    ReadingCard(metric.icon, stringResource(metric.title), onClick = onOpen) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
+    Card(onClick = onOpen, colors = cardColors(), modifier = modifier) {
+        Column(Modifier.padding(16.dp)) {
+            CardHeader(metric.icon, stringResource(metric.title))
+            Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(value?.let { metric.format(it) } ?: "--", style = MaterialTheme.typography.displaySmallEmphasized.tabular())
-                Text(metric.unit, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+                Text(metric.unit, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(8.dp))
             if (value != null) StatusLine(metric, value, range, statusText(metric, value, range), MaterialTheme.typography.titleSmall)
             else if (metric == Metric.PM) Text(stringResource(R.string.air_none), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (metric == Metric.PM && air != null) Text(
@@ -322,7 +330,7 @@ private fun CameraCard(vm: SentinelViewModel, cam: Camera, onOpen: () -> Unit) {
     }
     Card(
         onClick = onOpen,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = cardColors(),
         modifier = Modifier.fillMaxWidth().containerTransform("camera"),
     ) {
         Column(Modifier.padding(vertical = 16.dp)) {

@@ -239,7 +239,7 @@
 - **`service/MonitorService.kt`**: foreground service ประเภท `connectedDevice` ทำงานต่อหลังปิดแอป ถ้าเปิด "เฝ้าดูเบื้องหลัง" ไว้
 
 ### หน้าจอ (`ui/`) — Material 3 Expressive ทั้งหมด
-- **`theme/Theme.kt`**: `MaterialExpressiveTheme` + dynamic color + `MotionScheme.expressive()` อนิเมชันทั้งหมดมาจาก motion scheme ของ M3 ไม่ได้เขียนเอง
+- **`theme/Theme.kt`**: `MaterialExpressiveTheme` + `MotionScheme.expressive()` อนิเมชันทั้งหมดมาจาก motion scheme ของ M3 ไม่ได้เขียนเอง สีมาจาก dynamic color (วอลเปเปอร์) หรือถ้าปิดไว้ก็มาจาก `Palette` ที่เลือก: baseline ของ Material หรือสีพื้นฐานของ AOSP ThemePicker (seed และ style เดียวกับระบบ: RAINBOW / MONOCHROMATIC) สร้าง scheme ด้วย Material Color Utilities ที่อยู่ใน `com.google.android.material` และใช้ค่า contrast ของระบบ (Android 14+)
 - **`AppNav.kt`**: เลือกแถบนำทางตาม window size class
   - จอกว้างน้อยกว่า 600dp: `ShortNavigationBar` ด้านล่าง
   - กว้างแต่เตี้ยกว่า 480dp (มือถือแนวนอน): `ShortNavigationBar` แบบไอคอนอยู่ข้างชื่อ
@@ -253,7 +253,7 @@
   - `ToggleButton` แบบ connected สำหรับเลือกความละเอียด
 - **`devices/`**: `SegmentedListItem` + สวิตช์ และตัวเลือกสีไฟ RGB ด้วย `FilledIconToggleButton`
 - **`alerts/AlertsScreen.kt`**: `RangeSlider` ตั้งช่วงอุณหภูมิ/ความชื้น และประวัติ event
-- **`settings/`**: จับคู่, ที่อยู่ในบ้าน/นอกบ้าน, แจ้งเตือน, ภาษา (`LocaleManager` ของ API 33) และหน้า `PairScreen`
+- **`settings/`**: จับคู่, ที่อยู่ในบ้าน/นอกบ้าน, แจ้งเตือน, รูปลักษณ์ (สีแบบไดนามิก, สี, ภาษาผ่าน `LocaleManager` ของ API 33 ตัวเลือกเดียวเป็น radio ในหน้าต่างตามแนวทาง settings ของ Android) และหน้า `PairScreen`
 - **`settings/HubDisplayScreen.kt`**: หน้า "จอของตัวหลัก", `AodScreen` และ `HubWeatherScreen` (route `HubDisplayRoute`, `AodRoute`, `HubWeatherRoute`)
   - ทำตาม Android settings guidelines: ภาพประกอบด้านบน (`OledPreview` วาดด้วย Text ตัวอักษร monospace สีขาวบนดำ สัดส่วน 2:1 เท่าจอ), `MainSwitch` (สวิตช์หลักทั้งแถว `toggleable` role Switch), กลุ่มมีหัวข้อ, `Footer` ใต้เส้นแบ่ง
   - `ChoiceDialog`: radio dialog ของ Android แตะแล้วเลือกและปิดทันที ตัวเลือกอยู่ใน `SLEEP_CHOICES`, `HAND_CHOICES`, `PAGE_CHOICES`, `AOD_OFF_CHOICES` ถ้าค่าปัจจุบันไม่อยู่ในรายการ (ตั้งจากที่อื่น) จะใส่เพิ่มให้เห็น

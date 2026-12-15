@@ -91,6 +91,8 @@ class SentinelViewModel(app: Application) : AndroidViewModel(app) {
     fun setHomeHost(v: String) = viewModelScope.launch { store.setHomeHost(v) }
     fun setRemoteHost(v: String) = viewModelScope.launch { store.setRemoteHost(v) }
     fun setAlerts(v: Boolean) = viewModelScope.launch { store.setAlerts(v) }
+    fun setDynamicColor(v: Boolean) = viewModelScope.launch { store.setDynamicColor(v) }
+    fun setPalette(v: String) = viewModelScope.launch { store.setPalette(v) }
 
     fun setMonitor(v: Boolean) = viewModelScope.launch {
         store.setMonitor(v)

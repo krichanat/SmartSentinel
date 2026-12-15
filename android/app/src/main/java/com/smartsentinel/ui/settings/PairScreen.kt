@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.settings
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +72,7 @@ fun PairScreen(vm: SentinelViewModel, nav: Nav) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     options.forEachIndexed { i, (h, isAp) ->
                         SegmentedListItem(
+                            colors = segmentedItemColors(),
                             selected = host == h,
                             onClick = { host = h },
                             shapes = ListItemDefaults.segmentedShapes(i, options.size),

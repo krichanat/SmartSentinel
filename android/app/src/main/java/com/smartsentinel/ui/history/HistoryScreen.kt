@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.history
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,10 +108,10 @@ fun HistoryScreen(vm: SentinelViewModel, nav: Nav, metricKey: String) {
                     else -> {
                         val inside = if (metric == Metric.PM) R.string.history_outside else R.string.history_desk
                         PeriodCard(if (metric == Metric.PM) Icons.Filled.Park else Icons.Filled.Home, stringResource(inside)) {
-                            if (week) DailyRanges(metric, main) else HourlyRow(metric, main, range)
+                            if (week) DailyRanges(metric, main, Modifier.padding(horizontal = 16.dp)) else HourlyRow(metric, main, range)
                         }
                         if (!outside.isNullOrEmpty()) PeriodCard(Icons.Filled.Park, stringResource(R.string.history_outside)) {
-                            if (week) DailyRanges(metric, outside) else HourlyRow(metric, outside, null)
+                            if (week) DailyRanges(metric, outside, Modifier.padding(horizontal = 16.dp)) else HourlyRow(metric, outside, null)
                         }
                         series?.takeIf { !it.isEmpty }?.let { Summary(metric, it, week) }
                     }
@@ -150,11 +151,11 @@ private fun PeriodButtons(week: Boolean, onChange: (Boolean) -> Unit) {
 
 @Composable
 private fun PeriodCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), modifier = Modifier.fillMaxWidth()) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 16.dp)) {
             CardHeader(icon, title, Modifier.padding(horizontal = 16.dp))
             Spacer(Modifier.height(16.dp))
-            Box(Modifier.padding(horizontal = 8.dp)) { content() }
+            content()  // the hourly row pads itself so it can scroll to the card edge
         }
     }
 }
@@ -175,6 +176,7 @@ private fun Summary(metric: Metric, s: MetricSeries, week: Boolean) {
     Column {
         rows.forEachIndexed { i, r ->
             SegmentedListItem(
+                colors = segmentedItemColors(),
                 shapes = ListItemDefaults.segmentedShapes(i, rows.size),
                 modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
                 leadingContent = { Icon(r.icon, contentDescription = null) },

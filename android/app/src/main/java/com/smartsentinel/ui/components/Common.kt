@@ -71,9 +71,11 @@ fun AppScaffold(
                     }
                 },
                 actions = actions,
+                // M3 app bars: "initially the same color as the background, then fill with a contrasting
+                // color on scroll". The background here is surface container, so one step up on scroll.
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ),
                 scrollBehavior = scroll,
             )
@@ -132,3 +134,14 @@ fun SectionHeader(text: String, modifier: Modifier = Modifier) {
         modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp),
     )
 }
+
+/**
+ * Segmented list items on the surface-container background: surface bright, lighter than the
+ * background in both themes (the default, plain surface, is darker than it in dark theme), matching
+ * the cards. A disabled item keeps the container and only its content fades.
+ */
+@Composable
+fun segmentedItemColors() = androidx.compose.material3.ListItemDefaults.segmentedColors(
+    containerColor = MaterialTheme.colorScheme.surfaceBright,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceBright,
+)

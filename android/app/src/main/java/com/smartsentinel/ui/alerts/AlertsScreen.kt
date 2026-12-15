@@ -1,15 +1,15 @@
 package com.smartsentinel.ui.alerts
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import android.text.format.DateUtils
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Link
@@ -39,46 +39,82 @@ import com.smartsentinel.data.Link
 import com.smartsentinel.data.Thresholds
 import com.smartsentinel.ui.SentinelViewModel
 import com.smartsentinel.ui.components.AppScaffold
-import com.smartsentinel.ui.components.SectionHeader
 import com.smartsentinel.ui.components.linkText
 import com.smartsentinel.ui.eventBody
 import com.smartsentinel.ui.eventTitle
+import java.util.Calendar
 import kotlin.math.roundToInt
 
-/** Alert limits (checked by the hub itself, so they work with the phone off) and the event history. */
+/**
+ * Activity: what happened, newest first and grouped by day under "Today", "Yesterday" or the date (the
+ * Android notification-history pattern), then the alert limits the hub checks by itself.
+ * The history comes first because it is what people open this tab for (Android settings guidelines:
+ * "Place frequently used settings at the top"). Each day is one M3 Expressive segmented list group:
+ * filled items separated by gaps, no dividers (M3 lists: "Use gaps for contained lists").
+ */
 @Composable
 fun AlertsScreen(vm: SentinelViewModel) {
     val link by vm.link.collectAsStateWithLifecycle()
     val state by vm.state.collectAsStateWithLifecycle()
     val events by vm.events.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val dir = LocalLayoutDirection.current
+    val days = remember(events) { events.groupBy { dayStart(it.atMillis) }.toList() }
 
     AppScaffold(title = stringResource(R.string.nav_activity), subtitle = linkText(link)) { padding ->
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(360.dp),
-            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding(), bottom = 24.dp),
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
-            item(key = "section1") {
-                Column {
-                    SectionHeader(stringResource(R.string.limits))
-                    val t = state?.thresholds
-                    if (t == null) Text(stringResource(R.string.hub_unreachable), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else LimitsEditor(t, link is Link.Online || link is Link.Demo) { vm.setThresholds(it) }
+            if (events.isEmpty()) {
+                item(key = "h-empty") { DayHeaderText(stringResource(R.string.history)) }
+                item(key = "empty") {
+                    Text(stringResource(R.string.no_events), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            item(key = "section2") {
-                Column {
-                    SectionHeader(stringResource(R.string.history))
-                    if (events.isEmpty()) Text(stringResource(R.string.no_events), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(Modifier.padding(horizontal = 16.dp)) {
-                        events.forEachIndexed { i, e -> EventRow(e, i, events.size) }
-                    }
+            days.forEach { (day, list) ->
+                item(key = "d$day", contentType = "header") { DayHeader(context, day) }
+                itemsIndexed(list, key = { _, e -> "e${e.atMillis}-${e.type}-${e.active}" }, contentType = { _, _ -> "event" }) { i, e ->
+                    EventRow(e, i, list.size)
                 }
+            }
+            item(key = "limits-h", contentType = "header") { DayHeaderText(stringResource(R.string.limits)) }
+            item(key = "limits", contentType = "limits") {
+                val t = state?.thresholds
+                if (t == null) Text(stringResource(R.string.hub_unreachable), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else LimitsEditor(t, link is Link.Online || link is Link.Demo) { vm.setThresholds(it) }
             }
         }
     }
+}
+
+/** Midnight (local time) of the day [ms] falls in, the key events are grouped by. */
+private fun dayStart(ms: Long): Long = Calendar.getInstance().run {
+    timeInMillis = ms
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    timeInMillis
+}
+
+@Composable
+private fun DayHeader(context: android.content.Context, day: Long) {
+    val today = dayStart(System.currentTimeMillis())
+    val text = when (day) {
+        today -> stringResource(R.string.today)
+        dayStart(today - 12 * 3600_000L) -> stringResource(R.string.yesterday)
+        else -> DateUtils.formatDateTime(context, day, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY)
+    }
+    DayHeaderText(text)
+}
+
+/** Group heading (M3 list subheader) inside the list's 16dp margin, aligned with the item text. */
+@Composable
+private fun DayHeaderText(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp),
+    )
 }
 
 @Composable
@@ -90,56 +126,67 @@ private fun LimitsEditor(t: Thresholds, enabled: Boolean, onSave: (Thresholds) -
         temp = t.tempLow.toFloat()..t.tempHigh.toFloat()
         hum = t.humLow.toFloat()..t.humHigh.toFloat()
     }
-    Column(Modifier.padding(horizontal = 16.dp)) {
+    val on = enabled && t.enabled
+    Column {
         SegmentedListItem(
+            colors = segmentedItemColors(),
             checked = t.enabled,
             onCheckedChange = { onSave(t.copy(enabled = it)) },
             enabled = enabled,
-            shapes = ListItemDefaults.segmentedShapes(0, 2),
+            shapes = ListItemDefaults.segmentedShapes(0, 4),
             modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
             supportingContent = { Text(stringResource(R.string.limits_enabled_desc)) },
             trailingContent = { Switch(checked = t.enabled, onCheckedChange = null, enabled = enabled) },
         ) { Text(stringResource(R.string.limits_enabled)) }
         SegmentedListItem(
+            colors = segmentedItemColors(),
             checked = t.light,
             onCheckedChange = { onSave(t.copy(light = it)) },
-            enabled = enabled && t.enabled,
-            shapes = ListItemDefaults.segmentedShapes(1, 2),
+            enabled = on,
+            shapes = ListItemDefaults.segmentedShapes(1, 4),
             modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
             supportingContent = { Text(stringResource(R.string.alert_light_desc)) },
-            trailingContent = { Switch(checked = t.light, onCheckedChange = null, enabled = enabled && t.enabled) },
+            trailingContent = { Switch(checked = t.light, onCheckedChange = null, enabled = on) },
         ) { Text(stringResource(R.string.alert_light)) }
-
-        Text(
-            stringResource(R.string.temp_range, temp.start.roundToInt(), temp.endInclusive.roundToInt()),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-        RangeSlider(
-            value = temp,
-            onValueChange = { temp = it },
-            onValueChangeFinished = { onSave(t.copy(tempLow = temp.start.roundToInt().toDouble(), tempHigh = temp.endInclusive.roundToInt().toDouble())) },
-            valueRange = 0f..50f,
-            steps = 49,
-            enabled = enabled && t.enabled,
-        )
-        Text(
-            stringResource(R.string.hum_range, hum.start.roundToInt(), hum.endInclusive.roundToInt()),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        RangeSlider(
-            value = hum,
-            onValueChange = { hum = it },
-            onValueChangeFinished = { onSave(t.copy(humLow = hum.start.roundToInt().toDouble(), humHigh = hum.endInclusive.roundToInt().toDouble())) },
-            valueRange = 0f..100f,
-            steps = 19,
-            enabled = enabled && t.enabled,
-        )
+        // The ranges depend on the main switch, so they sit under it and are disabled with it.
+        SegmentedListItem(
+            colors = segmentedItemColors(),
+            shapes = ListItemDefaults.segmentedShapes(2, 4),
+            enabled = on,
+            modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+            supportingContent = {
+                RangeSlider(
+                    value = temp,
+                    onValueChange = { temp = it },
+                    onValueChangeFinished = { onSave(t.copy(tempLow = temp.start.roundToInt().toDouble(), tempHigh = temp.endInclusive.roundToInt().toDouble())) },
+                    valueRange = 0f..50f,
+                    steps = 49,
+                    enabled = on,
+                )
+            },
+        ) { Text(stringResource(R.string.temp_range, temp.start.roundToInt(), temp.endInclusive.roundToInt())) }
+        SegmentedListItem(
+            colors = segmentedItemColors(),
+            shapes = ListItemDefaults.segmentedShapes(3, 4),
+            enabled = on,
+            modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
+            supportingContent = {
+                RangeSlider(
+                    value = hum,
+                    onValueChange = { hum = it },
+                    onValueChangeFinished = { onSave(t.copy(humLow = hum.start.roundToInt().toDouble(), humHigh = hum.endInclusive.roundToInt().toDouble())) },
+                    valueRange = 0f..100f,
+                    steps = 19,
+                    enabled = on,
+                )
+            },
+        ) { Text(stringResource(R.string.hum_range, hum.start.roundToInt(), hum.endInclusive.roundToInt())) }
+        // Footer text under the group (AOSP settings guidelines: footer for explanatory content).
         Text(
             stringResource(R.string.limits_note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
 }
@@ -149,6 +196,7 @@ private fun EventRow(e: HubEvent, index: Int, count: Int) {
     val context = LocalContext.current
     val alert = e.active && e.type != "paired"
     SegmentedListItem(
+        colors = segmentedItemColors(),
         shapes = ListItemDefaults.segmentedShapes(index, count),
         modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
         leadingContent = {
@@ -158,10 +206,11 @@ private fun EventRow(e: HubEvent, index: Int, count: Int) {
                 tint = if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         },
-        supportingContent = { Text(eventBody(context, e.type, e.value)) },
+        supportingContent = eventBody(context, e.type, e.value, e.active).takeIf { it.isNotEmpty() }?.let { { Text(it) } },
         trailingContent = {
+            // Trailing text for supplemental details (M3 lists); the day is in the group heading.
             Text(
-                DateUtils.getRelativeTimeSpanString(e.atMillis, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(),
+                android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(e.atMillis)),
                 style = MaterialTheme.typography.labelMedium,
             )
         },

@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.settings
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -194,6 +195,7 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                         var manual by remember(d.brightness) { mutableFloatStateOf(d.brightness.toFloat()) }
                         val shown = if (autoActive) d.current else manual.roundToInt()
                         SegmentedListItem(
+                            colors = segmentedItemColors(),
                             shapes = ListItemDefaults.segmentedShapes(0, 3),
                             enabled = !autoActive,
                             modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
@@ -254,6 +256,7 @@ fun HubDisplayScreen(vm: SentinelViewModel, nav: Nav) {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         val n = if (advanced) 5 else 1
                         SegmentedListItem(
+                            colors = segmentedItemColors(),
                             onClick = { advanced = !advanced },
                             shapes = ListItemDefaults.segmentedShapes(0, n),
                             modifier = Modifier.padding(vertical = ListItemDefaults.SegmentedGap / 2),
@@ -324,6 +327,7 @@ fun AodScreen(vm: SentinelViewModel, nav: Nav) {
                         items.forEachIndexed { i, (bit, label) ->
                             val on = d.aodItems and bit != 0
                             SegmentedListItem(
+                                colors = segmentedItemColors(),
                                 checked = on,
                                 onCheckedChange = { vm.display("aodItems" to (if (it) d.aodItems or bit else d.aodItems and bit.inv())) },
                                 enabled = d.aod,

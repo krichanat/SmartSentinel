@@ -25,6 +25,10 @@ data class Settings(
     val monitor: Boolean = false,
     val alerts: Boolean = true,
     val demo: Boolean = false,
+    /** Colours from the wallpaper (Material dynamic colour); off uses [palette]. */
+    val dynamicColor: Boolean = true,
+    /** Key of the static palette used when dynamic colour is off (ui.theme.Palette). */
+    val palette: String = "baseline",
 ) {
     val paired get() = token.isNotEmpty()
 }
@@ -40,6 +44,8 @@ class SettingsStore(private val context: Context) {
         val monitor = booleanPreferencesKey("monitor")
         val alerts = booleanPreferencesKey("alerts")
         val demo = booleanPreferencesKey("demo")
+        val dynamic = booleanPreferencesKey("dynamic_color")
+        val palette = stringPreferencesKey("palette")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p: Preferences ->
@@ -53,6 +59,8 @@ class SettingsStore(private val context: Context) {
             monitor = p[K.monitor] ?: false,
             alerts = p[K.alerts] ?: true,
             demo = p[K.demo] ?: false,
+            dynamicColor = p[K.dynamic] ?: true,
+            palette = p[K.palette] ?: "baseline",
         )
     }
 
@@ -78,4 +86,6 @@ class SettingsStore(private val context: Context) {
     suspend fun setMonitor(v: Boolean) = context.dataStore.edit { it[K.monitor] = v }
     suspend fun setAlerts(v: Boolean) = context.dataStore.edit { it[K.alerts] = v }
     suspend fun setDemo(v: Boolean) = context.dataStore.edit { it[K.demo] = v }
+    suspend fun setDynamicColor(v: Boolean) = context.dataStore.edit { it[K.dynamic] = v }
+    suspend fun setPalette(v: String) = context.dataStore.edit { it[K.palette] = v }
 }

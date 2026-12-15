@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.camera
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -209,6 +210,7 @@ private fun Controls(vm: SentinelViewModel, cam: com.smartsentinel.data.Camera?,
     SectionHeader(stringResource(R.string.image))
     Column(Modifier.padding(horizontal = 16.dp)) {
         SegmentedListItem(
+            colors = segmentedItemColors(),
             checked = cam?.vflip == 1,
             onCheckedChange = { vm.cameraControl("vflip=${if (it) 1 else 0}") },
             enabled = enabled,
@@ -217,6 +219,7 @@ private fun Controls(vm: SentinelViewModel, cam: com.smartsentinel.data.Camera?,
             trailingContent = { Switch(checked = cam?.vflip == 1, onCheckedChange = null, enabled = enabled) },
         ) { Text(stringResource(R.string.flip_vertical)) }
         SegmentedListItem(
+            colors = segmentedItemColors(),
             checked = cam?.hmirror == 1,
             onCheckedChange = { vm.cameraControl("hmirror=${if (it) 1 else 0}") },
             enabled = enabled,
@@ -225,6 +228,7 @@ private fun Controls(vm: SentinelViewModel, cam: com.smartsentinel.data.Camera?,
             trailingContent = { Switch(checked = cam?.hmirror == 1, onCheckedChange = null, enabled = enabled) },
         ) { Text(stringResource(R.string.mirror)) }
         SegmentedListItem(
+            colors = segmentedItemColors(),
             checked = cam?.light == true,
             onCheckedChange = { vm.setOutput("cam_light", it) },
             enabled = enabled,

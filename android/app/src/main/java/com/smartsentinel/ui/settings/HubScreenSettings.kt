@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.settings
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,7 @@ internal fun hhmm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
 @Composable
 internal fun HubItem(index: Int, count: Int, icon: ImageVector?, title: String, supporting: String, enabled: Boolean = true, onClick: () -> Unit) {
     SegmentedListItem(
+        colors = segmentedItemColors(),
         onClick = onClick,
         enabled = enabled,
         shapes = ListItemDefaults.segmentedShapes(index, count),
@@ -79,6 +81,7 @@ internal fun HubItem(index: Int, count: Int, icon: ImageVector?, title: String, 
 @Composable
 internal fun HubToggle(index: Int, count: Int, icon: ImageVector?, title: String, supporting: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     SegmentedListItem(
+        colors = segmentedItemColors(),
         checked = checked,
         onCheckedChange = onChange,
         enabled = enabled,

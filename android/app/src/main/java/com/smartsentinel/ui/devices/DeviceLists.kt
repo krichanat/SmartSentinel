@@ -1,5 +1,6 @@
 package com.smartsentinel.ui.devices
 
+import com.smartsentinel.ui.components.segmentedItemColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,7 @@ fun ToggleRow(
     onChange: (Boolean) -> Unit,
 ) {
     SegmentedListItem(
+        colors = segmentedItemColors(),
         checked = checked,
         onCheckedChange = onChange,
         enabled = enabled,

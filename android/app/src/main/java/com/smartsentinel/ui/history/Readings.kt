@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
@@ -21,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,27 +87,33 @@ private fun pattern(skeleton: String) =
     SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), skeleton), java.util.Locale.getDefault())
 
 /**
- * The last hours as a row of values, newest ("Now") at the end and scrolled into view first.
- * Values outside the normal range are drawn in the error colour and carry a warning icon.
+ * The last hours as a row of values, newest ("Now") at the end, like Pixel Weather's hourly card but
+ * looking back. The row always opens on "Now" and is scrolled back in time by hand: reverseLayout puts
+ * the newest item at the end edge, and the row jumps back to it whenever a newer hour arrives (a keyed
+ * list otherwise keeps the old first item in view, which left the row showing the morning).
+ * The side padding matches the card's 16dp content inset so the first and last values sit as far from
+ * the card edge as the header does. Values outside the normal range use the error colour and an icon.
  */
 @Composable
 fun HourlyRow(metric: Metric, hours: List<Bucket>, range: ClosedFloatingPointRange<Double>?, modifier: Modifier = Modifier) {
     val fmt = remember(LocalConfiguration.current) { pattern("j") }
     val now = stringResource(R.string.now)
-    // reverseLayout + newest-first data: the row starts at "Now" on the end side and scrolls back in time.
     val items = remember(hours) { hours.asReversed() }
+    val list = rememberLazyListState()
+    LaunchedEffect(items.firstOrNull()?.start) { list.scrollToItem(0) }
     LazyRow(
+        state = list,
         modifier = modifier.fillMaxWidth(),
         reverseLayout = true,
-        contentPadding = PaddingValues(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(items, key = { it.start }) { b ->
             val bad = metric.level(b.avg, range) != Level.NORMAL
             val label = if (b === items.first()) now else fmt.format(Date(b.start * 1000))
             val value = metric.format(b.avg)
             Column(
-                Modifier.widthIn(min = 52.dp).clearAndSetSemantics { contentDescription = "$label $value ${metric.unit}" },
+                Modifier.widthIn(min = 56.dp).clearAndSetSemantics { contentDescription = "$label $value ${metric.unit}" },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -113,10 +121,10 @@ fun HourlyRow(metric: Metric, hours: List<Bucket>, range: ClosedFloatingPointRan
                     style = MaterialTheme.typography.titleMedium.tabular(),
                     color = if (bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 if (bad) Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                 else Spacer(Modifier.size(18.dp))
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
