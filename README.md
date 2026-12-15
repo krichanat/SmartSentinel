@@ -266,4 +266,4 @@ While the app is unverified only test users (up to 100) can connect; anyone else
 
 ## Built with Claude and Gemini
 
-This project was built together with [Claude](https://claude.ai) (Anthropic) using Claude Code, and with [Gemini](https://gemini.google.com) (Google) using [Antigravity](https://antigravity.google).
+This project was built together with [Claude](https://claude.ai) (Claude Opus 5.5, Anthropic) using Claude Code, and with [Gemini](https://gemini.google.com) (Gemini 4 Carbon, Google) using [Antigravity](https://antigravity.google).

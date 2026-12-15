@@ -148,4 +148,4 @@ $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel
 
 ## ทำร่วมกับ Claude และ Gemini
 
-โปรเจกต์นี้ทำร่วมกับ [Claude](https://claude.ai) ของ Anthropic ผ่าน Claude Code และ [Gemini](https://gemini.google.com) ของ Google ผ่าน [Antigravity](https://antigravity.google)
+โปรเจกต์นี้ทำร่วมกับ [Claude](https://claude.ai) (Claude Opus 5.5) ของ Anthropic ผ่าน Claude Code และ [Gemini](https://gemini.google.com) (Gemini 4 Carbon) ของ Google ผ่าน [Antigravity](https://antigravity.google)
