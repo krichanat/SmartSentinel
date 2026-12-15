@@ -118,6 +118,9 @@ class SentinelApi(
         return json.decodeFromString(call("/api/iqair" + (if (q.isEmpty()) "" else "?$q"), timeoutMs = 20_000))
     }
 
+    /** OpenAQ stations near the weather place; the hub asks OpenAQ with its key. */
+    suspend fun openaqList(): OaList = json.decodeFromString(call("/api/openaq", timeoutMs = 20_000))
+
     suspend fun events(since: Long): EventsResponse = json.decodeFromString(call("/api/events?since=$since"))
 
     suspend fun setOutput(id: String, on: Boolean? = null, color: String? = null): HubState {

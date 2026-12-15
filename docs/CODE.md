@@ -89,6 +89,9 @@
 - IQAir (`iqairFetch`): ถ้ามีคีย์ ใช้ `city` ตามที่ผู้ใช้เลือก (`iqCountry`/`iqState`/`iqCity` เก็บใน NVS) หรือ `nearest_city` ตามพิกัด ทุกคำขอผ่าน `iqGet()` ที่ตรวจใบรับรองและแปลง error เป็น `bad_key` / `limit`
   - `GET /api/iqair?country=..&state=..` (`iqairListHandler`) ให้แอปดึงรายชื่อประเทศ → จังหวัด → เมือง ผ่านคีย์ที่อยู่ในตัวหลัก (แอปไม่เคยเห็นคีย์) ชื่อถูก percent-encode ด้วย `urlEncode()` และกรองตัวอักษรก่อนต่อ URL
   - คีย์ฟรีไม่มี `station` / `nearest_station` และไม่ให้ค่า PM2.5 ตรงๆ ตัวหลักจึงคำนวณกลับจาก AQI ด้วย `pmFromAqi()`
+- OpenAQ (`openaqFetch`, ใช้ก่อน IQAir): ถ้ามีคีย์ อ่าน `sensors/{id}` ของสถานีที่เลือก (`oaSensor`) หรือหาสถานีที่ใกล้สุดใน 25 กม. ที่ส่งค่ามาใน 3 ชม. จาก `locations?coordinates=..&radius=25000&parameters_id=2` แล้วแปลง PM2.5 เป็น US AQI ด้วย `aqiFromPm()`
+  - `oaGet()` ส่งคีย์ใน header `X-API-Key`, `isoUtc()` แปลงเวลา ISO เป็นวินาทีเพื่อดูอายุค่า, ชื่อผู้ดูแลสถานี (`aqProvider`) ส่งให้แอปแสดงตามเงื่อนไข attribution ของ OpenAQ
+  - `GET /api/openaq` (`openaqListHandler`) ให้แอปดูรายชื่อสถานีพร้อมระยะและอายุค่า
 - **โซนเวลา:** Open-Meteo ส่ง `utc_offset_seconds` ของตำแหน่งนั้นกลับมา (`timezone=auto`) ตัวหลักเอาไปตั้ง `TZ` ด้วย `applyTz()` และเก็บไว้ใน NVS (`tzoff`) ใช้ตอนบูตครั้งถัดไป ค่าเริ่มต้นคือ UTC+7 จึงไม่ต้องแก้โค้ดถ้าเอาไปใช้ประเทศอื่น
 - `historyTask` (core 0): ทุกช่อง 5 นาทีเก็บ `HistPoint` (เวลา, อุณหภูมิ, ความชื้น, PM2.5, อุณหภูมิ/ความชื้นนอกบ้าน) ลงวงแหวน 2016 จุดใน PSRAM แล้วเซฟ `/history.bin` บน FFat ทุก 30 นาที (เขียน `.tmp` แล้ว rename กันไฟล์พัง)
 - `GET /api/history?hours=1..168` ส่ง JSON แบบ chunked: `{"interval":300,"points":[[t,temp,hum,pm,outT,outH],...]}`

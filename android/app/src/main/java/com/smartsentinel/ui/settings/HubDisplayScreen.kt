@@ -374,7 +374,7 @@ fun HubWeatherScreen(vm: SentinelViewModel, nav: Nav) {
             modifier = Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(dir), end = padding.calculateEndPadding(dir)),
         ) {
             item(key = "weather") { Column { WeatherSection(vm, state?.weather ?: com.smartsentinel.data.Weather()) } }
-            item(key = "air") { Column { AirSection(vm, state?.air, state?.iqair ?: com.smartsentinel.data.IqAir()) } }
+            item(key = "air") { Column { AirSection(vm, state?.air, state?.iqair ?: com.smartsentinel.data.IqAir(), state?.openaq ?: com.smartsentinel.data.OpenAq()) } }
         }
     }
 }

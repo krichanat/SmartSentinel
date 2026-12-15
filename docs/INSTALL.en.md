@@ -374,7 +374,16 @@ For AirVisual numbers:
 2. **API → Create key**, copy the key.
 3. In the app: **Settings → Hub screen → Weather → IQAir key**, paste it.
 4. **It worked** when "Air outside" says it comes from IQAir.
-5. To choose the area yourself: **IQAir city** → country → state → city. A free key can't choose a station; that needs a paid plan.
+5. To choose the area yourself: **IQAir city** → pick a city (it opens on your current state; Back changes the state or country). A free IQAir key can't choose a station.
+
+### One station's own reading (OpenAQ, free)
+The IQAir app often shows a nearby station (an AirGradient sensor, for example), and many of those also report to OpenAQ. To read that station:
+1. Sign up free at <https://explore.openaq.org/register> and copy the API key from your account page.
+2. In the app: **Settings → Hub screen → Weather → OpenAQ key**, paste it.
+3. **OpenAQ station** → pick one from the list (nearest first, with when it last reported), or leave it on "nearest".
+4. **It worked** when "Air outside" says it comes from OpenAQ with the station's name.
+
+If the station hasn't reported for 3 hours, the hub falls back to IQAir or Open-Meteo on its own.
 
 ## 12. Updating the firmware later
 

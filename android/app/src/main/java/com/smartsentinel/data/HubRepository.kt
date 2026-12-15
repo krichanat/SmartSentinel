@@ -354,6 +354,13 @@ class HubRepository(
         return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin, publicTls = route == Route.CLOUD).iqairList(country, state) }.getOrNull()
     }
 
+    suspend fun openaqList(): OaList? {
+        if (settings.value.demo) return OaList(listOf(
+            OaStation(1, "Example Road", "AirGradient", 850, 900), OaStation(2, "City Park", "Air4Thai", 2400, 3000)))
+        val b = base ?: return null
+        return runCatching { SentinelApi(b, settings.value.token, settings.value.tlsPin, publicTls = route == Route.CLOUD).openaqList() }.getOrNull()
+    }
+
     suspend fun setThresholds(t: Thresholds): String? {
         if (settings.value.demo) { _state.update { it?.copy(thresholds = t) }; return null }
         return act { it.setThresholds(t) }

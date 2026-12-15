@@ -25,6 +25,7 @@ data class HubState(
     /** Outdoor PM2.5 at the weather place (Open-Meteo air quality); null until the first reading. */
     val air: Air? = null,
     val iqair: IqAir = IqAir(),
+    val openaq: OpenAq = OpenAq(),
     val matter: MatterInfo = MatterInfo(),
     /** Points stored for the history charts (one every 5 minutes, up to 7 days). */
     val historyPoints: Int = 0,
@@ -49,11 +50,22 @@ data class HubCommand(val seq: Long = 0, val id: String = "", val on: Boolean = 
 /** Outdoor air: [pm25] in µg/m³ for this hour, [aqi] the US AQI, [age] seconds since it was fetched. */
 @Serializable
 @Immutable
-data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0, val source: String = "", val city: String = "")
+data class Air(val pm25: Double = 0.0, val aqi: Int = -1, val age: Int = 0, val source: String = "", val city: String = "", val state: String = "", val country: String = "", val provider: String = "")
 
 /** IQAir on the hub: whether a key is saved (the key itself is never sent back), its last problem, and the city picked ([city] empty = nearest). */
 @Serializable
 data class IqAir(val key: Boolean = false, val error: String? = null, val country: String = "", val state: String = "", val city: String = "")
+
+/** OpenAQ on the hub: whether a key is saved, the last problem, and the station chosen ([sensor] 0 = nearest). */
+@Serializable
+data class OpenAq(val key: Boolean = false, val error: String? = null, val sensor: Long = 0, val name: String = "")
+
+/** An OpenAQ station with PM2.5 near the weather place: [dist] in metres, [age] seconds since it last reported (-1 unknown). */
+@Serializable
+data class OaStation(val sensor: Long = 0, val name: String = "", val provider: String = "", val dist: Int = 0, val age: Long = -1)
+
+@Serializable
+data class OaList(val items: List<OaStation> = emptyList(), val error: String? = null)
 
 /** One IQAir list from the hub (countries, states or cities), or the error IQAir gave. */
 @Serializable

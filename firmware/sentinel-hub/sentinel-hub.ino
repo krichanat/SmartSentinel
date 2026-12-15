@@ -360,10 +360,19 @@ static bool aqFresh() { return !isnan(aqPm25) && aqAt && millis() - aqAt < 3 * 3
 static char iqKey[48] = "";          // never sent back out (state only says whether one is set)
 static char aqSource[12] = "";       // "iqair" or "open-meteo"
 static char aqCity[32] = "";         // IQAir's nearest city
+static char aqState[40] = "", aqCountry[40] = "";  // and its state and country, where the app's city picker opens
 static char iqErr[24] = "";          // last IQAir problem ("bad_key", "limit", "http 500", ...)
 // The IQAir city the user picked in the app (country, state, city as IQAir names them). Empty city: the
 // nearest city to the weather place. The free plan has city data only; stations need a paid plan.
 static char iqCountry[40] = "", iqState[48] = "", iqCity[48] = "";
+// OpenAQ (free key from explore.openaq.org): one monitoring station's own PM2.5, the same stations the
+// IQAir app shows for community sensors. Used first when a key is saved. oaSensor 0 = nearest station.
+static char oaKey[72] = "";          // never sent back out
+static int32_t oaSensor = 0;         // the chosen station's PM2.5 sensor id
+static char oaName[64] = "";         // its name, as the app showed it
+static char oaProvider[40] = "";     // and who runs it
+static char oaErr[24] = "";
+static char aqProvider[40] = "";     // who runs the station (OpenAQ asks for attribution)
 static volatile bool iqRefresh = false;
 static bool tofNear = false;         // a hand is in front of the distance sensor (same streak rule as the screen)
 
@@ -1600,7 +1609,7 @@ static void drawAirPage() {
   oled.drawTriangle(pos - 3, by - 5, pos + 3, by - 5, pos, by - 2);  // marker above the scale
   // bottom: source + age, PM2.5
   uint32_t mins = (millis() - aqAt) / 60000;
-  const char *src = !strcmp(aqSource, "iqair") ? "IQAir" : "Open-Meteo";
+  const char *src = !strcmp(aqSource, "iqair") ? "IQAir" : !strcmp(aqSource, "openaq") ? "OpenAQ" : "Open-Meteo";
   if (mins < 1) snprintf(s, sizeof(s), "%s now", src); else snprintf(s, sizeof(s), "%s %lum ago", src, (unsigned long)mins);
   oled.drawStr(0, 63, s);
   snprintf(s, sizeof(s), "PM2.5 %.0f", aqPm25);
@@ -2358,11 +2367,18 @@ static void fillState(JsonDocument &d) {
     wx["temp"] = wxTemp; wx["code"] = wxCode; wx["day"] = wxDay; wx["age"] = (millis() - wxAt) / 1000;
     wx["rh"] = wxRh; wx["hi"] = wxHi; wx["lo"] = wxLo;
   }
+  {
+    JsonObject oa = d["openaq"].to<JsonObject>();
+    oa["key"] = oaKey[0] != 0;
+    if (oaErr[0]) oa["error"] = oaErr;
+    if (oaSensor) { oa["sensor"] = oaSensor; oa["name"] = oaName; }
+  }
   if (aqFresh()) {
     JsonObject a = d["air"].to<JsonObject>();
     a["pm25"] = aqPm25; a["aqi"] = aqAqi; a["age"] = (millis() - aqAt) / 1000;
     a["source"] = aqSource;
-    if (aqCity[0]) a["city"] = aqCity;
+    if (aqCity[0]) { a["city"] = aqCity; a["state"] = aqState; a["country"] = aqCountry; }
+    if (aqProvider[0]) a["provider"] = aqProvider;
   }
   {
     JsonObject iq = d["iqair"].to<JsonObject>();
@@ -2869,6 +2885,23 @@ static esp_err_t displayHandler(httpd_req_t *req) {
       iqErr[0] = 0;
       iqRefresh = true;
     }
+    if (!in["openaqKey"].isNull()) {  // "" removes it
+      const char *k = in["openaqKey"] | "";
+      size_t n = 0;
+      for (const char *c = k; *c && n < sizeof(oaKey) - 1; c++) if (isalnum((uint8_t)*c) || *c == '-' || *c == '_') oaKey[n++] = *c;
+      oaKey[n] = 0;
+      prefs.putString("oa_key", oaKey);
+      oaErr[0] = 0;
+      iqRefresh = true;
+    }
+    if (!in["oaSensor"].isNull()) {  // 0 = the nearest station
+      oaSensor = max(0L, (long)(in["oaSensor"] | 0));
+      strlcpy(oaName, oaSensor ? (in["oaName"] | "") : "", sizeof(oaName));
+      strlcpy(oaProvider, oaSensor ? (in["oaProvider"] | "") : "", sizeof(oaProvider));
+      prefs.putInt("oa_sen", oaSensor); prefs.putString("oa_name", oaName); prefs.putString("oa_prov", oaProvider);
+      oaErr[0] = 0;
+      iqRefresh = true;
+    }
     if (!in["handOffSeconds"].isNull()) { handOffSeconds = constrain(in["handOffSeconds"].as<int>(), 0, 30); prefs.putUChar("hand_s", handOffSeconds); }
     if (!in["wakeMm"].isNull()) { wakeMm = constrain(in["wakeMm"].as<int>(), 20, 1000); prefs.putUShort("wake_mm", wakeMm); }
     if (!in["autoBrightness"].isNull()) { autoBright = in["autoBrightness"].as<bool>(); prefs.putBool("auto_b", autoBright); }
@@ -2951,6 +2984,7 @@ static esp_err_t historyHandler(httpd_req_t *req) {
 }
 
 static esp_err_t iqairListHandler(httpd_req_t *req);  // with the weather code below
+static esp_err_t openaqListHandler(httpd_req_t *req);
 
 static void startHttp() {
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -2986,6 +3020,7 @@ static void startHttp() {
     {.uri = "/api/oled", .method = HTTP_GET, .handler = oledHandler},
     {.uri = "/api/oled/stream", .method = HTTP_GET, .handler = oledStreamHandler},
     {.uri = "/api/iqair", .method = HTTP_GET, .handler = iqairListHandler},
+    {.uri = "/api/openaq", .method = HTTP_GET, .handler = openaqListHandler},
   };
   for (auto &u : uris) httpd_register_uri_handler(http, &u);
 
@@ -3195,7 +3230,10 @@ static void iqairFetch(float lat, float lon) {
     if (!strcmp(p["mainus"] | "", "p2") || isnan(aqPm25)) aqPm25 = pmFromAqi(aqAqi);
     aqAt = millis();
     strlcpy(aqSource, "iqair", sizeof(aqSource));
+    aqProvider[0] = 0;
     strlcpy(aqCity, j["data"]["city"] | "", sizeof(aqCity));
+    strlcpy(aqState, j["data"]["state"] | "", sizeof(aqState));
+    strlcpy(aqCountry, j["data"]["country"] | "", sizeof(aqCountry));
     iqErr[0] = 0;
     Serial.printf("[iqair] %s AQI %d (%s)\n", aqCity, aqAqi, p["mainus"] | "?");
   } else {
@@ -3231,6 +3269,137 @@ static esp_err_t iqairListHandler(httpd_req_t *req) {
   } else {
     out["error"] = err;
     if (!strcmp(err, "bad_key") || !strcmp(err, "limit")) { Guard g; strlcpy(iqErr, err, sizeof(iqErr)); }
+  }
+  String body;
+  serializeJson(out, body);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, body.c_str(), body.length());
+}
+
+// ---- OpenAQ ----
+// US AQI from a PM2.5 concentration (EPA 2024 breakpoints), the inverse of pmFromAqi().
+static int aqiFromPm(float pm) {
+  pm = floorf(max(pm, 0.0f) * 10) / 10;
+  for (int i = 1; i < 7; i++)
+    if (pm <= AQ_C[i]) {
+      float lo = i == 1 ? 0 : AQ_C[i - 1] + 0.1f;
+      int ilo = i == 1 ? 0 : AQ_I[i - 1] + 1;
+      return lroundf(ilo + (pm - lo) * (AQ_I[i] - ilo) / (AQ_C[i] - lo));
+    }
+  return 500;
+}
+
+// Seconds since 1970 from an ISO 8601 UTC time ("2026-12-15T07:00:00Z"), 0 if it does not parse.
+static uint32_t isoUtc(const char *t) {
+  int y, mo, d, h, mi, se;
+  if (!t || sscanf(t, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
+  y -= mo <= 2;  // days from civil (H. Hinnant)
+  int era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+  int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097L + doe - 719468;
+  return days * 86400UL + h * 3600UL + mi * 60UL + se;
+}
+
+// One OpenAQ v3 call with the key in the X-API-Key header. Same error names as iqGet().
+static int oaGet(const char *pathQuery, JsonDocument &j, char *err, size_t errCap) {
+  char key[sizeof(oaKey)];
+  { Guard g; strlcpy(key, oaKey, sizeof(key)); }
+  if (!key[0]) { strlcpy(err, "no_key", errCap); return -1; }
+  WiFiClientSecure tls;
+  tls.setCACertBundle(crtBundleStart, crtBundleEnd - crtBundleStart);
+  HTTPClient http;
+  http.setTimeout(10000);
+  int code = -1;
+  if (http.begin(tls, String("https://api.openaq.org/v3/") + pathQuery)) {
+    http.addHeader("X-API-Key", key);
+    code = http.GET();
+  }
+  bool parsed = code == 200 && !deserializeJson(j, http.getString());
+  http.end();
+  if (parsed) { err[0] = 0; return 200; }
+  if (code == 401 || code == 403) strlcpy(err, "bad_key", errCap);
+  else if (code == 429) strlcpy(err, "limit", errCap);
+  else snprintf(err, errCap, "http %d", code);
+  return code;
+}
+
+// The PM2.5 sensor of an OpenAQ location (parameter 2 is pm25), 0 if it has none.
+static int32_t oaPmSensor(JsonObject loc) {
+  for (JsonObject sn : loc["sensors"].as<JsonArray>()) if ((sn["parameter"]["id"] | 0) == 2) return sn["id"] | 0;
+  return 0;
+}
+
+// PM2.5 from the chosen OpenAQ station, or the nearest one that reported in the last 3 hours (within
+// 25 km of the weather place). True when it set the reading; else IQAir or Open-Meteo stays.
+static bool openaqFetch(float lat, float lon) {
+  int32_t sensor;
+  char name[sizeof(oaName)];
+  char q[160], err[sizeof(oaErr)], provider[sizeof(aqProvider)];
+  { Guard g; if (!oaKey[0]) return false; sensor = oaSensor; strlcpy(name, oaName, sizeof(name)); strlcpy(provider, oaProvider, sizeof(provider)); }
+  uint32_t now = time(nullptr);
+  if (!sensor) {
+    JsonDocument j(&psJson);
+    snprintf(q, sizeof(q), "locations?coordinates=%.4f,%.4f&radius=25000&parameters_id=2&limit=20", lat, lon);
+    if (oaGet(q, j, err, sizeof(err)) != 200) { Guard g; strlcpy(oaErr, err, sizeof(oaErr)); Serial.printf("[openaq] failed: %s\n", err); return false; }
+    float best = 1e9;
+    for (JsonObject loc : j["results"].as<JsonArray>()) {
+      uint32_t last = isoUtc(loc["datetimeLast"]["utc"] | "");
+      float dist = loc["distance"] | 1e9f;
+      int32_t sid = oaPmSensor(loc);
+      if (!sid || !last || now - last > 3 * 3600UL || dist >= best) continue;
+      best = dist; sensor = sid;
+      strlcpy(name, loc["name"] | "", sizeof(name));
+      strlcpy(provider, loc["provider"]["name"] | "", sizeof(provider));
+    }
+    if (!sensor) { Guard g; strlcpy(oaErr, "no_station", sizeof(oaErr)); Serial.println("[openaq] no station nearby"); return false; }
+  }
+  JsonDocument j(&psJson);
+  snprintf(q, sizeof(q), "sensors/%ld", (long)sensor);
+  if (oaGet(q, j, err, sizeof(err)) != 200) { Guard g; strlcpy(oaErr, err, sizeof(oaErr)); Serial.printf("[openaq] failed: %s\n", err); return false; }
+  JsonObject latest = j["results"][0]["latest"];
+  uint32_t at = isoUtc(latest["datetime"]["utc"] | "");
+  if (latest["value"].isNull() || !at || now - at > 3 * 3600UL) { Guard g; strlcpy(oaErr, "stale", sizeof(oaErr)); Serial.println("[openaq] no recent reading"); return false; }
+  float pm = latest["value"] | 0.0f;
+  Guard g;
+  aqPm25 = pm;
+  aqAqi = aqiFromPm(pm);
+  aqAt = millis() - min(now - at, 3600UL) * 1000UL;  // the age the station's reading really has
+  strlcpy(aqSource, "openaq", sizeof(aqSource));
+  strlcpy(aqCity, name, sizeof(aqCity));
+  aqState[0] = aqCountry[0] = 0;
+  strlcpy(aqProvider, provider, sizeof(aqProvider));
+  oaErr[0] = 0;
+  Serial.printf("[openaq] PM2.5 %.1f AQI %d (%lus old)\n", pm, aqAqi, (unsigned long)(now - at));
+  return true;
+}
+
+// GET /api/openaq: OpenAQ stations with PM2.5 within 25 km of the weather place, for the app's picker.
+// {"items":[{"sensor":id,"name":..,"provider":..,"dist":m,"age":s}]} or {"error":..}.
+static esp_err_t openaqListHandler(httpd_req_t *req) {
+  if (!authorized(req)) return ESP_OK;
+  float lat, lon;
+  { Guard g; lat = wxLat; lon = wxLon; }
+  if (isnan(lat)) { httpd_resp_set_type(req, "application/json"); return httpd_resp_sendstr(req, "{\"error\":\"no_place\"}"); }
+  char q[160], err[sizeof(oaErr)];
+  snprintf(q, sizeof(q), "locations?coordinates=%.4f,%.4f&radius=25000&parameters_id=2&limit=50", lat, lon);
+  JsonDocument j(&psJson);
+  JsonDocument out(&psJson);
+  if (oaGet(q, j, err, sizeof(err)) == 200) {
+    uint32_t now = time(nullptr);
+    JsonArray items = out["items"].to<JsonArray>();
+    for (JsonObject loc : j["results"].as<JsonArray>()) {
+      int32_t sid = oaPmSensor(loc);
+      if (!sid) continue;
+      JsonObject o = items.add<JsonObject>();
+      o["sensor"] = sid;
+      o["name"] = loc["name"] | "";
+      o["provider"] = loc["provider"]["name"] | "";
+      o["dist"] = lroundf(loc["distance"] | 0.0f);
+      uint32_t last = isoUtc(loc["datetimeLast"]["utc"] | "");
+      o["age"] = last && now > last ? (long)(now - last) : -1;
+    }
+  } else {
+    out["error"] = err;
   }
   String body;
   serializeJson(out, body);
@@ -3328,14 +3497,14 @@ static void weatherTask(void *) {
         aqAqi = j["current"]["us_aqi"] | -1;
         aqAt = millis();
         strlcpy(aqSource, "open-meteo", sizeof(aqSource));
-        aqCity[0] = 0;
+        aqCity[0] = aqProvider[0] = 0;
         Serial.printf("[aq] PM2.5 %.1f AQI %d\n", aqPm25, aqAqi);
       }
     } else {
       Serial.printf("[aq] HTTP %d\n", code);
     }
     aq.end();
-    iqairFetch(lat, lon);
+    if (!openaqFetch(lat, lon)) iqairFetch(lat, lon);
   }
 }
 
@@ -3589,7 +3758,7 @@ static const char *cloudRun(JsonVariantConst cmd) {
 // handlers still applies. Only these calls are allowed: never pairing (127.0.0.1 is not "LAN"
 // anyway), the Wi-Fi setup pages or the camera and OLED streams.
 static bool relayAllowed(const char *m, const char *p) {
-  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled", "/api/iqair"};
+  static const char *const gets[] = {"/api/info", "/api/state", "/api/events", "/api/history", "/api/camera/snapshot", "/api/camera/control", "/api/oled", "/api/iqair", "/api/openaq"};
   static const char *const posts[] = {"/api/output", "/api/thresholds", "/api/ghome", "/api/display"};
   size_t n = strcspn(p, "?");
   auto in = [&](const char *const *list, size_t count) {
@@ -3842,6 +4011,10 @@ void setup() {
   strlcpy(iqCountry, prefs.getString("iq_co", "").c_str(), sizeof(iqCountry));
   strlcpy(iqState, prefs.getString("iq_st", "").c_str(), sizeof(iqState));
   strlcpy(iqCity, prefs.getString("iq_ci", "").c_str(), sizeof(iqCity));
+  strlcpy(oaKey, prefs.getString("oa_key", "").c_str(), sizeof(oaKey));
+  oaSensor = prefs.getInt("oa_sen", 0);
+  strlcpy(oaName, prefs.getString("oa_name", "").c_str(), sizeof(oaName));
+  strlcpy(oaProvider, prefs.getString("oa_prov", "").c_str(), sizeof(oaProvider));
   wxAuto = prefs.getBool("wx_auto", wxAuto);
   if (!wxAuto) {
     wxLat = prefs.getFloat("wx_lat", NAN); wxLon = prefs.getFloat("wx_lon", NAN);
