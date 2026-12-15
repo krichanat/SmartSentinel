@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 url="https://storage.googleapis.com/home_sdk_android/home.android.sdk_$V.zip"
 curl -sfL -o "$tmp/sdk.zip" "$url"
 want=$(curl -sf "https://storage.googleapis.com/storage/v1/b/home_sdk_android/o/home.android.sdk_$V.zip?fields=md5Hash" | python3 -c "import json,sys,base64;print(base64.b64decode(json.load(sys.stdin)['md5Hash']).hex())")
-[ "$(md5sum "$tmp/sdk.zip" | cut -d' ' -f1)" = "$want" ] || { echo "checksum mismatch"; exit 1; }
+[ "$(python3 -c "import hashlib,sys;print(hashlib.md5(open(sys.argv[1],'rb').read()).hexdigest())" "$tmp/sdk.zip")" = "$want" ] || { echo "checksum mismatch"; exit 1; }
 rm -rf third_party/home-sdk && mkdir -p third_party/home-sdk
 unzip -q "$tmp/sdk.zip" -d third_party/home-sdk
 rm -rf "$tmp"

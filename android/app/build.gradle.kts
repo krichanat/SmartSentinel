@@ -18,7 +18,7 @@ android {
         // Android 13: the oldest device in the house.
         minSdk = 33
         targetSdk = 36
-        versionCode = 4
+        versionCode = 5
         versionName = "1.0.0"
     }
 

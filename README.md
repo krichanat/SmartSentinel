@@ -8,6 +8,12 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 - **Camera (ESP32-CAM, OV3660).** Streams only to the hub, over the hub's own Wi-Fi.
 - **Android app.** Material 3 Expressive, Thai and English, minSdk 33, no ads, no tracking. Use it to watch, control and configure everything at home, offline through the hub's Wi-Fi, or remotely over pinned HTTPS.
 
+| Home | Activity | Settings | Color |
+|---|---|---|---|
+| <img src="docs/screenshots/home.png" width="200"> | <img src="docs/screenshots/activity.png" width="200"> | <img src="docs/screenshots/settings.png" width="200"> | <img src="docs/screenshots/color-picker.png" width="200"> |
+
+> **New here? Follow [docs/INSTALL.en.md](docs/INSTALL.en.md)** ([ไทย](docs/INSTALL.md)): a step-by-step guide from buying parts to Google Home, written for beginners.
+
 ```
  phone ──(away: HTTPS, forwarded port e.g. 8443)──► router ──► hub :443
  phone ──(home: HTTP :80 / mDNS sentinel.local)────────────────► hub :80
@@ -18,6 +24,7 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 
 ## Contents
 
+- [Step-by-step install guide](docs/INSTALL.en.md)
 - [Features](#features)
 - [Repository layout](#repository-layout)
 - [Hardware and wiring](#hardware-and-wiring-esp32-s3-devkit)
@@ -102,9 +109,9 @@ A desk-side home monitor built from two ESP32 boards and an Android app.
 | [`cloud`](cloud) | Cloudflare Worker for Google Home cloud-to-cloud and Report State |
 | [`tools`](tools) | `gen-secrets.sh` (per-install keys and certificate), `get-home-sdk.sh` (Google Home APIs SDK) |
 | [`docs`](docs) | User guide, code walkthrough, wiring diagram |
-| [`screenshots`](screenshots) | App screenshots on phones and tablets |
+| [`docs/screenshots`](docs/screenshots) | App screenshots |
 
-Secrets are never committed: `firmware/*/secrets.h`, `cloud/.secrets.env` and `cloud/.homegraph-key.pem` are git-ignored, and every install generates its own.
+Secrets are never committed: `firmware/*/secrets.h`, `cloud/.secrets.env` and `cloud/.homegraph-key.pem` are git-ignored, and every install generates its own. For the same reason [Releases](https://github.com/krichanat/SmartSentinel/releases) carry only the app APK: a compiled firmware `.bin` contains that install's secrets, so build your own and never share it.
 
 ## Hardware and wiring (ESP32-S3 DevKit)
 
@@ -122,13 +129,15 @@ Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wi
 
 ## Build and flash
 
+The short version for people who have done this before. Beginners: use [docs/INSTALL.en.md](docs/INSTALL.en.md).
+
 1. **Generate the secrets.** This creates the hub AP password, the camera key and the HTTPS certificate, written to `firmware/*/secrets.h`, which git ignores. Run it once per installation:
 
    ```bash
    tools/gen-secrets.sh
    ```
 
-2. **Install the Arduino libraries:** esp32 core 4.x, U8g2, ArduinoJson 7, Pololu VL53L0X.
+2. **Install the Arduino libraries:** esp32 core 4.x (board **ESP32S3 Dev Module**, N16R8), U8g2, ArduinoJson 7, Pololu VL53L0X.
 
 3. **Compile and flash.**
 
@@ -143,9 +152,10 @@ Diagram: [docs/wiring-desk.png](docs/wiring-desk.png). The ESP32-CAM needs no wi
    $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel-cam/build firmware/sentinel-cam
    ```
 
-4. **Build the Android app** (JDK 17 or later). Use a release build to judge smoothness; debug Compose builds are much slower:
+4. **Build the Android app** (JDK 17 or later). Download the Google Home APIs SDK first (`tools/get-home-sdk.sh`); the build needs it. Use a release build to judge smoothness; debug Compose builds are much slower:
 
    ```bash
+   tools/get-home-sdk.sh
    cd android && ./gradlew :app:assembleRelease
    ```
 
@@ -241,6 +251,7 @@ While the app is unverified only test users (up to 100) can connect; anyone else
 
 ## Documentation
 
+- [docs/INSTALL.en.md](docs/INSTALL.en.md) / [docs/INSTALL.md](docs/INSTALL.md): step-by-step install, remote access and Google Home, for beginners.
 - [docs/USER-GUIDE.md](docs/USER-GUIDE.md): user guide in Thai. Covers every screen, the hub menu and troubleshooting.
 - [docs/CODE.md](docs/CODE.md): code walkthrough in Thai. Covers firmware, app and Worker.
 - [README.th.md](README.th.md): this page in Thai, as a setup checklist.

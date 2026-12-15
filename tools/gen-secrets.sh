@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Generates one random secret set shared by the hub and the camera firmware.
 # Run once per installation; re-running makes new keys (re-flash BOTH boards afterwards).
+# Works on Linux, macOS and Windows (Git Bash). Needs openssl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rnd() { head -c 96 /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
+rnd() { openssl rand -base64 96 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
 AP_PASS=$(rnd 12)
 CAM_KEY=$(rnd 32)
 for d in firmware/sentinel-hub firmware/sentinel-cam; do
@@ -24,7 +25,7 @@ if ! grep -q SENTINEL_TLS_CERT "$HUB"; then
   tmp=$(mktemp -d)
   openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/key.pem"
   openssl req -new -x509 -key "$tmp/key.pem" -out "$tmp/cert.pem" -days 7300 -subj "/CN=Smart Sentinel hub" 2>/dev/null
-  fp=$(openssl x509 -in "$tmp/cert.pem" -outform der | sha256sum | cut -d' ' -f1)
+  fp=$(openssl x509 -in "$tmp/cert.pem" -outform der | openssl dgst -sha256 | sed 's/.*= *//')
   {
     echo
     echo "// HTTPS identity (generated; the app pins SENTINEL_TLS_SHA256)"

@@ -8,6 +8,14 @@
 
 แอป Android (Material 3 Expressive, ไทย/อังกฤษ, minSdk 33) ใช้ดู สั่งงาน และรับแจ้งเตือนได้ทั้งในบ้านและนอกบ้าน
 
+| หน้าหลัก | กิจกรรม | ตั้งค่า | สีธีม |
+|---|---|---|---|
+| <img src="docs/screenshots/home.png" width="200"> | <img src="docs/screenshots/activity.png" width="200"> | <img src="docs/screenshots/settings.png" width="200"> | <img src="docs/screenshots/color-picker.png" width="200"> |
+
+> **เพิ่งเริ่ม? ทำตาม [docs/INSTALL.md](docs/INSTALL.md)** คู่มือติดตั้งทีละขั้น ตั้งแต่ซื้อของ ต่อสาย แฟลช ลงแอป จนถึงเชื่อม Google Home เขียนให้มือใหม่ทำตามได้
+>
+> หน้านี้เป็นสรุปสั้นสำหรับคนที่เคยทำแล้ว
+
 ```
  โทรศัพท์ ──(นอกบ้าน: HTTPS)──► Cloudflare Worker ◄──(wss ขาออกจากตัวหลัก)── ESP32-S3
  โทรศัพท์ ──(นอกบ้าน: HTTPS พอร์ต 8443, ถ้าตั้ง port forward)──► router ──(port forward)──► ESP32-S3 :443
@@ -25,8 +33,7 @@
 |---|---|---|
 | OLED 1.3" SH1106 (I²C, 0x3C) | VCC / GND / SDA / SCL | 3V3 / GND / **GPIO8** / **GPIO9** |
 | DHT11 (โมดูล 3 ขา) | + / − / DATA | 3V3 / GND / **GPIO4** |
-| เอาต์พุต 1 (รีเลย์/LED) | IN | **GPIO5** |
-| เอาต์พุต 2 | IN | **GPIO6** |
+| เอาต์พุต 2 (รีเลย์/LED ไม่ต่อก็ได้) | IN | **GPIO6** |
 | ToF VL53L0X (I²C, 0x29) | VIN / GND / SDA / SCL / XSHUT | 3V3 / GND / **GPIO8** / **GPIO9** / **GPIO15** (XSHUT ไม่บังคับ) |
 | เซ็นเซอร์แสง LDR | VCC / GND / OUT | **3V3** / GND / **GPIO7** |
 | ไฟ RGB บนบอร์ด | | GPIO48 (มีบนบอร์ดอยู่แล้ว) |
@@ -44,10 +51,12 @@ ESP32-CAM ไม่ต้องต่อสายกับ S3 แค่ใช้
 tools/gen-secrets.sh
 ```
 
-ไลบรารีที่ใช้: esp32 core 4.x, U8g2, DHT sensor library (Adafruit), ArduinoJson 7
+ไลบรารีที่ใช้: esp32 core 4.x, U8g2, ArduinoJson 7, VL53L0X (Pololu) บอร์ดต้องเป็น ESP32-S3 **N16R8**
+
+หน้า [Releases](https://github.com/krichanat/SmartSentinel/releases) มีแค่ไฟล์แอป เพราะเฟิร์มแวร์ที่คอมไพล์แล้วมีรหัสลับของบ้านนั้นฝังอยู่ ทุกคนต้องคอมไพล์เอง และห้ามแชร์ไฟล์ .bin
 
 ```bash
-A=~/.local/opt/arduino-cli/arduino-cli
+A=arduino-cli
 $A compile -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" --output-dir firmware/sentinel-hub/build firmware/sentinel-hub
 $A upload  -b "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" -p /dev/ttyACM0 --input-dir firmware/sentinel-hub/build firmware/sentinel-hub
 ```
@@ -111,10 +120,10 @@ $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel
 | Cloud-to-cloud | Google Home สั่งตัวหลักผ่าน Cloudflare Worker (`cloud/`) และมี Report State ให้ค่าขึ้นสด | บัญชี Cloudflare (ฟรี) กับโปรเจกต์ใน Google Home Developer Console |
 | แอป → Google Home | แอปเราแสดงและเปิด/ปิดไฟ ปลั๊ก สวิตช์ที่อยู่ใน Google Home | SDK ของ Google Home APIs กับ OAuth client แบบ Android และบัญชีต้องเป็น test user |
 
-ขั้นตอนตั้งค่าแต่ละทางอยู่ใน [README ภาษาอังกฤษ หัวข้อ Google Home](README.md#google-home)
+ขั้นตอนละเอียดทีละคลิกของแต่ละทางอยู่ใน [docs/INSTALL.md ข้อ 10](docs/INSTALL.md#10-เชื่อม-google-home)
 
 **สรุปทางแอป → Google Home:**
-1. รัน `tools/get-home-sdk.sh` เพื่อโหลด SDK มาไว้ที่ `android/third_party/home-sdk` (การโหลดถือว่ายอมรับเงื่อนไขของ Google Home Developers)
+1. รัน `tools/get-home-sdk.sh` เพื่อโหลด SDK มาไว้ที่ `android/third_party/home-sdk` (ต้องทำก่อนบิลด์แอปทุกครั้งที่ clone ใหม่ การโหลดถือว่ายอมรับเงื่อนไขของ Google Home Developers)
 2. ใน Google Cloud → Google Auth Platform:
    - ตั้ง Audience เป็น External แบบ Testing
    - เพิ่มบัญชีตัวเองเป็น test user
@@ -128,6 +137,8 @@ $A upload  -b esp32:esp32:esp32cam -p /dev/ttyUSB0 --input-dir firmware/sentinel
 สคริปต์ทดสอบใช้ `wm size` / `wm density` กับเครื่องจริง เพื่อจำลองจอ 16:9, 20:9, 21:9, มือถือแนวนอน, แท็บเล็ต 4:3, 16:10 และ 5:3 ถ้าใช้ emulator ให้เปิด**ทีละตัว** ด้วย `-gpu swiftshader_indirect`
 
 คู่มือใช้งานทั้งหมด (ฟังก์ชัน วิธีใช้ และทุกหน้า): [docs/USER-GUIDE.md](docs/USER-GUIDE.md)
+
+คู่มือติดตั้งทีละขั้น: [docs/INSTALL.md](docs/INSTALL.md)
 
 ดูคำอธิบายโค้ดทั้งหมดได้ใน [docs/CODE.md](docs/CODE.md)
 

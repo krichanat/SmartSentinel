@@ -10,9 +10,14 @@ android/local.properties
 android/.kotlin/
 .idea/
 *.iml
-screenshots/
+/screenshots/
 # Local editor and signing files (keep out of the public repo)
 .vscode/
 *.keystore
 *.jks
 android/app/release/
+# Personal notes and per-install keys/certificates
+plan.md
+RESUME.md
+review-gemini.md
+cloud/*.pem

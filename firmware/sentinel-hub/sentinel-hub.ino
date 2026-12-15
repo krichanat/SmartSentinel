@@ -226,6 +226,19 @@ static bool dhtRead(float &t, float &h) {  // blocking, for the "dht" serial com
   delay(20);
   return dhtFinish(t, h);
 }
+// Local time zone. Open-Meteo answers with the UTC offset of the weather location (timezone=auto), so
+// the clock follows wherever the hub is; the offset is kept in NVS for the next boot. Default UTC+7.
+static int32_t tzOffset = 25200;
+static void applyTz(int32_t off) {
+  char tz[24];
+  int32_t a = off < 0 ? -off : off;
+  // POSIX TZ counts west-positive: UTC+7 is "<+07>-7", UTC+5:30 is "<+0530>-5:30".
+  if (a % 3600) snprintf(tz, sizeof(tz), "<%c%02ld%02ld>%c%ld:%02ld", off < 0 ? '-' : '+', (long)(a / 3600), (long)(a % 3600 / 60),
+                         off < 0 ? '+' : '-', (long)(a / 3600), (long)(a % 3600 / 60));
+  else snprintf(tz, sizeof(tz), "<%c%02ld>%c%ld", off < 0 ? '-' : '+', (long)(a / 3600), off < 0 ? '+' : '-', (long)(a / 3600));
+  setenv("TZ", tz, 1);
+  tzset();
+}
 static httpd_handle_t http = nullptr, https = nullptr;
 
 // ---------- helpers ----------
@@ -3168,6 +3181,13 @@ static void weatherTask(void *) {
           wxHCode[i] = h["weather_code"][i] | -1;
           wxHDay[i] = (h["is_day"][i] | 1) == 1;
         }
+        int32_t off = j["utc_offset_seconds"] | tzOffset;
+        if (off != tzOffset && off > -50400 && off < 50400) {
+          tzOffset = off;
+          prefs.putInt("tzoff", off);
+          applyTz(off);
+          Serial.printf("[time] UTC offset %ld s from the weather location\n", (long)off);
+        }
         wxAt = millis();
         if (autoPlace && wxAuto) { wxLat = lat; wxLon = lon; strlcpy(wxPlace, place, sizeof(wxPlace)); }
         have = true;
@@ -3770,7 +3790,9 @@ void setup() {
   } else {
     Serial.println("[wifi] no home network yet: join the hub AP and open http://192.168.4.1, or type: wifi <ssid> <password>");
   }
-  configTzTime("ICT-7", "pool.ntp.org", "time.google.com");  // Thailand, UTC+7; only works with internet
+  configTime(0, 0, "pool.ntp.org", "time.google.com");  // only works with internet
+  tzOffset = prefs.getInt("tzoff", tzOffset);  // last offset learnt from the weather location (default UTC+7)
+  applyTz(tzOffset);
   // Firmware updates over the home network (arduino-cli upload -p <hub ip>), password = camera key.
   // The OTA port (3232) is never forwarded on the router, so this stays inside the LAN.
   ArduinoOTA.setHostname("smartsentinel");
