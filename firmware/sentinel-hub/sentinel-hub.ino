@@ -189,7 +189,9 @@ static int32_t dhtWait(int level, uint32_t maxUs) {
 
 // One DHT11 transaction with interrupts left on. Every wait has a timeout, so it never takes more than
 // a few milliseconds; a measurement disturbed by an interrupt just fails the checksum and is retried later.
-static int dhtStage = 0;  // where the last failed read stopped (for the "dht" serial command)
+static int dhtStage = 0;
+static uint32_t lastSensor = 0;  // when the last DHT11 read started
+static bool dhtPending = false;  // the start signal is out (line held low), the answer is read next  // where the last failed read stopped (for the "dht" serial command)
 
 // The start signal (18+ ms low) is split from the rest so the loop can do other work meanwhile.
 static void dhtStart() {
@@ -560,6 +562,11 @@ static uint16_t powerTofMm = 200;                  // a hand closer than this at
 static bool pwNear = false;                        // a hand within powerTofMm (own streak, see the ToF step)
 static uint32_t pwNearSince = 0;
 static uint32_t holdBeganAt = 0;                   // start of the current hold, 0 = none
+static uint32_t serialHoldUntil = 0, serialHoldAt = 0;
+// Suspend turns Wi-Fi off, so the camera (on the hub's own Wi-Fi) drops and comes back some seconds after.
+// Until resumeAt + 60 s the camera watch raises no "camera offline" alert, and none at all while suspended.
+static volatile bool suspended = false;
+static volatile uint32_t resumeAt = 0;  // "hold <s>" on the serial port: a test finger
 static volatile uint32_t appHoldAt = 0;            // last hold message from the app, 0 = released
 static bool lightHeld = false;                     // a finger is on the light sensor, counted as a hold
 static bool lightMute = false;                     // ignore the sensor until the finger is lifted (after suspend)
@@ -585,6 +592,7 @@ static void uiEvt(const char *fmt, ...) {
   memmove(&uiLog[1], &uiLog[0], sizeof(uiLog[0]) * 9);
   snprintf(uiLog[0], sizeof(uiLog[0]), "%lu %s", (unsigned long)(millis() / 100 % 100000), b);
   uiLogN = min(uiLogN + 1, 10);
+  Serial0.printf("[ui] %s\n", b);  // also on the UART0 pins, for a USB-serial adapter
 }
 static uint32_t tofNearSince = 0;  // when the current hand-near streak began
 
@@ -898,7 +906,10 @@ static void powerTick(uint32_t) {
   // Its own clock: a tap earlier in this loop pass may have stamped pwInputAt after loop()'s `now`, and
   // now - pwInputAt would then wrap to ~49 days, closing the menu as "idle" on every tap.
   uint32_t now = millis();
-  bool held = lightHeld || (appHoldAt && now - appHoldAt < 1500);  // the app repeats every 0.5 s and says "end"
+  // The app repeats every 0.5 s and says "end". Signed: appHoldAt is millis() | 1, which can be 1 ms ahead
+  // of `now`, and an unsigned difference would then wrap and drop the hold.
+  uint32_t ah = appHoldAt;
+  bool held = lightHeld || (ah && (int32_t)(now - ah) < 1500);
   if (!held) { holdBeganAt = 0; holdNeedRelease = false; }
   if (uiMode == UI_GHOME) {
     // Only a hold leaves (the device list can be empty for a moment while the app refreshes it).
@@ -1016,6 +1027,9 @@ static void drawPower() {
 }
 
 static void powerRun(int a) {
+  Serial.printf("[power] run %s\n", PW_LABEL[a]);
+  Serial0.printf("[power] run %s\n", PW_LABEL[a]);
+  Serial.flush(); Serial0.flush();
   if (a == PW_RESTART) { delay(50); ESP.restart(); }
   oledPower(1);
   rgbLedWrite(PIN_RGB_LED, 0, 0, 0);
@@ -1029,6 +1043,11 @@ static void powerRun(int a) {
   // Suspend: light sleep in 150 ms steps; after each, one light reading. Two in a row far from the room
   // level (the same rule as a touch) wake it; so does BOOT. Wi-Fi is off meanwhile.
   float base = lightAvg > 0 ? lightAvg : analogRead(PIN_LIGHT);
+  // A DHT11 read may have just started (line held low). Left low through the sleep, the sensor then
+  // answers nothing for ~20 s after waking, which raised "sensor fault". Let the line go first.
+  pinMode(PIN_DHT, INPUT_PULLUP);
+  dhtPending = false;
+  suspended = true;
   esp_wifi_stop();
   gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);
   esp_sleep_enable_gpio_wakeup();
@@ -1047,6 +1066,11 @@ static void powerRun(int a) {
   gpio_wakeup_disable(GPIO_NUM_0);
   esp_wifi_start();
   esp_wifi_connect();
+  resumeAt = millis() | 1;
+  lastSensor = millis();  // next DHT11 read 2 s from now: it needs that long between reads
+  suspended = false;
+  Serial.printf("[power] resumed by %s\n", byBoot ? "BOOT" : "light");
+  Serial0.printf("[power] resumed by %s\n", byBoot ? "BOOT" : "light");
   Guard g;
   lightAvg = base;
   lightMute = !byBoot;  // the waking finger is still on the sensor
@@ -2930,6 +2954,9 @@ static void startHttp() {
 // ---------- serial console ----------
 // status | i2c | camtest | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot
 
+// Serial commands come from the native USB port (Serial) or the UART0 pins (Serial0, a USB-serial adapter);
+// the answer goes back the same way.
+static Print *con = &Serial;
 static void serialCommand(String line) {
   line.trim();
   if (line == "status") {
@@ -2941,26 +2968,26 @@ static void serialCommand(String line) {
     d["subscribers"] = subscribers;
     d["frames"] = frameSeq;
     d["https"] = https != nullptr;
-    serializeJson(d, Serial);
-    Serial.println();
+    serializeJson(d, *con);
+    con->println();
   } else if (line == "i2c") {
     for (uint8_t a = 1; a < 127; a++) {
       Wire.beginTransmission(a);
-      if (Wire.endTransmission() == 0) Serial.printf("[i2c] device at 0x%02X\n", a);
+      if (Wire.endTransmission() == 0) con->printf("[i2c] device at 0x%02X\n", a);
     }
-    Serial.println("[i2c] scan done");
+    con->println("[i2c] scan done");
   } else if (line == "dht") {
     for (int i = 0; i < 5; i++) {
       float t, h;
       bool ok = dhtRead(t, h);
-      if (ok) Serial.printf("[dht] ok %.1f C %.1f %%\n", t, h);
-      else Serial.printf("[dht] fail at stage %d (1 = no reply: check wiring/power, 100 = checksum)\n", dhtStage);
+      if (ok) con->printf("[dht] ok %.1f C %.1f %%\n", t, h);
+      else con->printf("[dht] fail at stage %d (1 = no reply: check wiring/power, 100 = checksum)\n", dhtStage);
       delay(2200);
     }
   } else if (line.startsWith("tof")) {
     // "tof [seconds]": live ToF distance and light reading (default 30 s).
     int secs = line.length() > 4 ? constrain(line.substring(4).toInt(), 1, 120) : 30;
-    if (!tofOk) { Serial.println("[tof] NOT found"); return; }
+    if (!tofOk) { con->println("[tof] NOT found"); return; }
     for (uint32_t end = millis() + secs * 1000UL; millis() < end;) {
       int mm; uint8_t st; uint16_t sig, amb;
       {
@@ -2969,10 +2996,10 @@ static void serialCommand(String line) {
         st = (tofDev.readReg(0x14) >> 3) & 0x0F; sig = tofDev.readReg16Bit(0x14 + 6); amb = tofDev.readReg16Bit(0x14 + 8);
       }
       // status 11 = valid; signal/ambient in MCPS (9.7 fixed point)
-      Serial.printf("[tof] %d st=%u sig=%.2f amb=%.2f light=%d\n", st == 11 ? mm : 8190, st, sig / 128.0, amb / 128.0, lightRead());
+      con->printf("[tof] %d st=%u sig=%.2f amb=%.2f light=%d\n", st == 11 ? mm : 8190, st, sig / 128.0, amb / 128.0, lightRead());
       delay(100);
     }
-    Serial.println("[tof] done");
+    con->println("[tof] done");
   } else if (line == "pair") {
     startPairing();
   } else if (line.startsWith("wifi ")) {
@@ -2981,21 +3008,21 @@ static void serialCommand(String line) {
     String ssid = sp < 0 ? rest : rest.substring(0, sp);
     String pass = sp < 0 ? "" : rest.substring(sp + 1);
     saveWifi(ssid.c_str(), pass.c_str());
-    Serial.println("[wifi] saved, restarting");
+    con->println("[wifi] saved, restarting");
     delay(200);
     ESP.restart();
   } else if (line == "forget") {
     prefs.remove("ssid");
     prefs.remove("pass");
-    Serial.println("[wifi] forgotten, restarting");
+    con->println("[wifi] forgotten, restarting");
     delay(200);
     ESP.restart();
   } else if (line.startsWith("out ")) {
     int sp = line.indexOf(' ', 4);
     Guard g;
     Output *o = findOutput(line.substring(4, sp).c_str());
-    if (o) { o->on = line.substring(sp + 1).toInt(); applyOutput(*o); saveOutputs(); Serial.printf("[out] %s=%d\n", o->id, o->on); }
-    else Serial.println("[out] unknown id");
+    if (o) { o->on = line.substring(sp + 1).toInt(); applyOutput(*o); saveOutputs(); con->printf("[out] %s=%d\n", o->id, o->on); }
+    else con->println("[out] unknown id");
   } else if (line == "camtest") {
     // Pull the camera stream for 5 s through the same path the phones use and report the frame rate.
     {
@@ -3011,14 +3038,25 @@ static void serialCommand(String line) {
     const uint8_t *d = published >= 0 ? frames[published].data : nullptr;
     bool jpeg = d && len > 4 && d[0] == 0xFF && d[1] == 0xD8 && d[len - 2] == 0xFF && d[len - 1] == 0xD9;
     { Guard g; subscribers--; }
-    Serial.printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes, jpeg %s\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len, jpeg ? "ok" : "BAD");
+    con->printf("[camtest] %lu frames in %.1f s = %.1f fps, last frame %u bytes, jpeg %s\n", (unsigned long)n, (millis() - t0) / 1000.0, n * 1000.0 / (millis() - t0), (unsigned)len, jpeg ? "ok" : "BAD");
+  } else if (line.startsWith("tap ")) {
+    // "tap <n>": n taps, as from the app's Tap button (to test menus over the cable).
+    Guard g;
+    wakeSrc = "serial";
+    onTaps(constrain(line.substring(4).toInt(), 1, 7));
+    con->printf("[ui] tap %d, mode %d\n", (int)constrain(line.substring(4).toInt(), 1, 7), (int)uiMode);
+  } else if (line.startsWith("hold ")) {
+    // "hold <seconds>": a finger held that long, as from the app's Tap button.
+    serialHoldUntil = millis() + (uint32_t)(constrain(line.substring(5).toFloat(), 0.1f, 30.0f) * 1000);
+    serialHoldAt = 0;
+    con->printf("[ui] hold until +%lu ms\n", (unsigned long)(serialHoldUntil - millis()));
   } else if (line == "page") {
     nextPage();
-    Serial.printf("[oled] page %d\n", page);
+    con->printf("[oled] page %d\n", page);
   } else if (line == "reboot") {
     ESP.restart();
   } else if (line.length()) {
-    Serial.println("commands: status | i2c | tof [s] | camtest | page | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot");
+    con->println("commands: status | i2c | dht | tof [s] | camtest | page | tap <n> | hold <s> | pair | wifi <ssid> <password> | forget | out <id> <0|1> | reboot");
   }
 }
 
@@ -3611,6 +3649,7 @@ static void camWatchTask(void *) {
     bool streaming = frameSeq != lastSeq;
     lastSeq = frameSeq;
     bool online = r.length() > 0 || streaming;
+    if (suspended || (resumeAt && millis() - resumeAt < 60000 && !online)) continue;
     {
       Guard g;
       if (online) strlcpy(camInfo, r.c_str(), sizeof(camInfo));
@@ -3627,11 +3666,12 @@ static void camWatchTask(void *) {
 
 void setup() {
   // Blocks of 1 KB and up come from PSRAM (the core's default is 4 KB): internal RAM is what Wi-Fi, TLS
-  // handshakes and Matter run out of first, Drivers that
+  // handshakes and Matter run out of first. Drivers that
   // need internal or DMA memory ask for it explicitly, so they are not affected.
   heap_caps_malloc_extmem_enable(1024);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // USB CDC: drop log output instead of blocking when no PC is reading
+  Serial0.begin(115200);     // UART0 pins: a USB-serial adapter can send commands and read [ui]/[power] lines
   stateLock = xSemaphoreCreateRecursiveMutex();
   mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);  // before anything uses TLS
   delay(300);
@@ -3752,7 +3792,7 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t lastSensor = 0, lastOled = 0, bootDown = 0, lastWifiLog = 0;
+  static uint32_t lastOled = 0, bootDown = 0, lastWifiLog = 0;
   static bool wasConnected = false;
   uint32_t now = millis();
   static uint32_t lastPass = 0, loopWindow = 0;
@@ -3761,7 +3801,6 @@ void loop() {
   if (now - loopWindow > 10000) { loopWindow = now; loopMaxShown = loopMaxMs; loopMaxMs = 0; }
 
   // DHT11 every 2 s: pull the line low now, read the answer 20 ms later (no 20 ms stall).
-  static bool dhtPending = false;
   if (!dhtPending && now - lastSensor > 2000) { lastSensor = now; dhtStart(); dhtPending = true; }
   else if (dhtPending && now - lastSensor >= 20) { dhtPending = false; readSensor(); }
 
@@ -3907,6 +3946,18 @@ void loop() {
     lightHeld = covered && holdFired;
     }
   }
+  if (serialHoldUntil) {  // a "hold" typed on the serial port: same messages as the app's held button
+    uint32_t t = millis();
+    if ((int32_t)(serialHoldUntil - t) <= 0) { serialHoldUntil = 0; appHoldAt = 0; Serial0.println("[ui] hold end"); }
+    else if (!serialHoldAt || t - serialHoldAt >= 500) {
+      Guard g;
+      bool first = !serialHoldAt;
+      serialHoldAt = t;
+      appHoldAt = t | 1;
+      if (first) wakeSrc = "serial";
+      onHold(first);
+    }
+  }
   { Guard g; powerTick(now); }
   if (pwDo >= 0) { int a = pwDo; pwDo = -1; powerRun(a); }  // outside the lock: it may sleep
   if (now - lastBright >= 15) {
@@ -3955,6 +4006,7 @@ void loop() {
   if (crashRun && !matterUp && millis() > 120000) { crashRun = 0; prefs.putUChar("crash_run", 0); }
   matterLoop();
   ArduinoOTA.handle();
-  if (Serial.available()) serialCommand(Serial.readStringUntil('\n'));
+  if (Serial.available()) { con = &Serial; serialCommand(Serial.readStringUntil('\n')); }
+  if (Serial0.available()) { con = &Serial0; serialCommand(Serial0.readStringUntil('\n')); con = &Serial; }
   delay(2);
 }
