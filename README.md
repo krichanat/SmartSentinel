@@ -263,3 +263,7 @@ While the app is unverified only test users (up to 100) can connect; anyone else
 ## License
 
 [MIT](LICENSE)
+
+## Built with Claude
+
+This project was built together with [Claude](https://claude.ai) (Anthropic) using Claude Code.
